@@ -22,7 +22,7 @@ const HandTrack* pickStableTrack(const std::vector<HandTrack>& tracks, int frame
         if (t.quality == TrackQuality::Lost || t.quality == TrackQuality::Stale) {
             continue;
         }
-        if (t.rknn_missed > cfg.rknn_show_limit) {
+        if (t.rknn_missed > cfg.rknn_state_limit) {
             continue;
         }
         const float ov = boxOverlapFractionInRoi(t.last.box, frame_w, frame_h, cfg.roi_inner_x_min,
@@ -45,13 +45,15 @@ const HandTrack* pickStableTrack(const std::vector<HandTrack>& tracks, int frame
 }
 
 const HandTrack* pickFsmTrack(const std::vector<HandTrack>& tracks, const HandTrack* stable,
-                            InteractionFsmState fsm_state, int active_track_id) {
+                            InteractionFsmState fsm_state, int active_track_id,
+                            const AppConfig& cfg) {
     if (fsm_state == InteractionFsmState::HandInside && active_track_id >= 0) {
         for (const auto& t : tracks) {
             if (t.id != active_track_id) {
                 continue;
             }
-            if (t.quality == TrackQuality::Lost || t.quality == TrackQuality::Stale) {
+            if (t.quality == TrackQuality::Lost || t.quality == TrackQuality::Stale ||
+                t.rknn_missed > cfg.rknn_state_limit) {
                 break;
             }
             return &t;
@@ -110,7 +112,7 @@ TrackInteractionUpdate TrackInteractionFsm::update(const std::vector<HandTrack>&
     out.active_track_id = active_track_id_;
 
     const HandTrack* stable = pickStableTrack(tracks, frame_w, frame_h, cfg_);
-    const HandTrack* tr = pickFsmTrack(tracks, stable, state_, active_track_id_);
+    const HandTrack* tr = pickFsmTrack(tracks, stable, state_, active_track_id_, cfg_);
 
     auto overlapOf = [&](const HandTrack& t) {
         return boxOverlapFractionInRoi(t.last.box, frame_w, frame_h, cfg_.roi_inner_x_min,
@@ -156,7 +158,10 @@ TrackInteractionUpdate TrackInteractionFsm::update(const std::vector<HandTrack>&
                     handCenterInRoi(b, frame_w, frame_h, cfg_.roi_inner_x_min, cfg_.roi_inner_x_max,
                                     cfg_.roi_inner_y_min, cfg_.roi_inner_y_max,
                                     cfg_.detect_roi_margin);
-                if (tr->missed_frames > cfg_.track_stable_max_miss) {
+                if (tr->rknn_missed > cfg_.rknn_state_limit ||
+                    tr->quality == TrackQuality::Stale || tr->quality == TrackQuality::Lost) {
+                    outside_sample = true;
+                } else if (tr->missed_frames > cfg_.track_stable_max_miss) {
                     outside_sample = true;
                 } else if (!center_in || ov <= cfg_.roi_outside_overlap) {
                     outside_sample = true;

@@ -143,6 +143,8 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "draw_raw_decode_only") parseBool(val, out.draw_raw_decode_only);
             else if (key == "track_hold_frames") out.track_hold_frames = std::stoi(val);
             else if (key == "track_min_display_frames") out.track_min_display_frames = std::stoi(val);
+            else if (key == "track_spawn_min_score") out.track_spawn_min_score = std::stof(val);
+            else if (key == "track_kalman_assoc") parseBool(val, out.track_kalman_assoc);
             else if (key == "track_max_missed_frames") out.track_max_missed_frames = std::stoi(val);
             else if (key == "track_iou_thresh") out.track_iou_thresh = std::stof(val);
             else if (key == "track_center_match_thresh") out.track_center_match_thresh = std::stof(val);

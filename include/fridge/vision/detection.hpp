@@ -15,6 +15,10 @@ struct Detection {
     float y2 = 0.f;
 };
 
+inline Rect2f detectionRect(const Detection& d) {
+    return {d.x1, d.y1, d.x2, d.y2};
+}
+
 HandDetection toHandDetection(const Detection& d);
 
 }  // namespace fridge

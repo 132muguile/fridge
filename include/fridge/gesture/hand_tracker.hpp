@@ -42,7 +42,8 @@ public:
                 const std::string& visual_tracker = "corr", int visual_fail_limit = 15,
                 int rknn_state_limit = 12, int rknn_show_limit = 20, int rknn_lost_limit = 30,
                 float low_max_area_growth = 1.35f, float track_display_max_width_ratio = 0.32f,
-                float track_display_max_height_ratio = 0.38f, bool track_debug_log = false);
+                float track_display_max_height_ratio = 0.38f, bool track_debug_log = false,
+                float spawn_min_score = 0.48f, bool kalman_assoc = true);
 
     static bool isGestureTrusted(const HandTrack& track, int rknn_state_limit);
 
@@ -82,11 +83,10 @@ private:
     void updateZone(HandTrack& track, float roi_overlap_frac, bool center_in_roi);
     void clampTrackBoxSize(HandTrack& track, int frame_w, int frame_h) const;
     void smoothBox(HandTrack& track, const Rect2f& measured);
-    static float iou(const Rect2f& a, const Rect2f& b);
-    static Rect2f predictBox(const HandTrack& track, int frame_w, int frame_h);
-    static float centerDistanceNorm(const Rect2f& a, const Rect2f& b);
     static float matchScore(const Rect2f& pred, const Rect2f& det, float iou_thresh,
                             float center_thresh);
+    static Rect2f predictBox(const HandTrack& track, int frame_w, int frame_h);
+    static float centerDistanceNorm(const Rect2f& a, const Rect2f& b);
     bool isNearAnyTrack(const Rect2f& det, int frame_w, int frame_h) const;
     void applyMeasurement(HandTrack& track, const Rect2f& box, float score, TrackQuality quality,
                           int frame_w, int frame_h, bool update_zone = true);
@@ -96,7 +96,8 @@ private:
                              Rect2f& out_box, int frame_w, int frame_h) const;
     Rect2f kalmanPredictBox(TrackEntry& entry) const;
     void kalmanCorrect(TrackEntry& entry, const Rect2f& box) const;
-    int findBestDetection(const HandTrack& track, const std::vector<HandDetection>& dets,
+    Rect2f associationPredict(const TrackEntry& entry, int frame_w, int frame_h) const;
+    int findBestDetection(const TrackEntry& entry, const std::vector<HandDetection>& dets,
                           const std::vector<bool>& used, int frame_w, int frame_h) const;
     bool centerInRoi(const Rect2f& box, int frame_w, int frame_h, float margin = 0.f) const;
     bool boxOkForTrack(const Rect2f& box, int frame_w, int frame_h, float margin = -1.f) const;
@@ -132,6 +133,8 @@ private:
     int zone_exit_frames_ = 5;
     bool require_roi_for_track_ = false;
     bool track_debug_log_ = false;
+    float spawn_min_score_ = 0.48f;
+    bool kalman_assoc_ = true;
     int outside_roi_miss_limit_ = 4;
     int last_frame_w_ = 0;
     int last_frame_h_ = 0;

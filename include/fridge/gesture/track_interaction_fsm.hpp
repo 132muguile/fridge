@@ -28,7 +28,8 @@ struct TrackInteractionUpdate {
 };
 
 const HandTrack* pickFsmTrack(const std::vector<HandTrack>& tracks, const HandTrack* stable,
-                            InteractionFsmState fsm_state, int active_track_id);
+                            InteractionFsmState fsm_state, int active_track_id,
+                            const AppConfig& cfg);
 
 class TrackInteractionFsm {
 public:

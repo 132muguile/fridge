@@ -53,7 +53,7 @@ HandTracker::HandTracker(int max_missed_frames, float iou_match_thresh, float ce
                          int visual_fail_limit, int rknn_state_limit, int rknn_show_limit,
                          int rknn_lost_limit, float low_max_area_growth,
                          float track_display_max_width_ratio, float track_display_max_height_ratio,
-                         bool track_debug_log)
+                         bool track_debug_log, float spawn_min_score, bool kalman_assoc)
     : max_missed_frames_(max_missed_frames),
       hold_frames_(hold_frames),
       min_display_frames_(std::max(1, min_display_frames)),
@@ -78,7 +78,9 @@ HandTracker::HandTracker(int max_missed_frames, float iou_match_thresh, float ce
       rknn_lost_limit_(std::max(rknn_show_limit_, rknn_lost_limit)),
       low_max_area_growth_(std::max(1.05f, low_max_area_growth)),
       track_display_max_width_ratio_(std::max(0.12f, track_display_max_width_ratio)),
-      track_display_max_height_ratio_(std::max(0.12f, track_display_max_height_ratio)) {
+      track_display_max_height_ratio_(std::max(0.12f, track_display_max_height_ratio)),
+      spawn_min_score_(std::max(0.05f, spawn_min_score)),
+      kalman_assoc_(kalman_assoc) {
     if (visual_tracker == "off" || visual_tracker == "none" || visual_tracker == "false" ||
         visual_tracker == "0") {
         visual_mode_ = VisualMode::Off;
@@ -90,16 +92,6 @@ HandTracker::HandTracker(int max_missed_frames, float iou_match_thresh, float ce
     } else {
         visual_mode_ = VisualMode::Corr;
     }
-}
-
-float HandTracker::iou(const Rect2f& a, const Rect2f& b) {
-    const float x1 = std::max(a.x1, b.x1);
-    const float y1 = std::max(a.y1, b.y1);
-    const float x2 = std::min(a.x2, b.x2);
-    const float y2 = std::min(a.y2, b.y2);
-    const float inter = std::max(0.f, x2 - x1) * std::max(0.f, y2 - y1);
-    const float uni = a.area() + b.area() - inter;
-    return uni > 0.f ? inter / uni : 0.f;
 }
 
 float HandTracker::centerDistanceNorm(const Rect2f& a, const Rect2f& b) {
@@ -130,7 +122,7 @@ Rect2f HandTracker::predictBox(const HandTrack& track, int frame_w, int frame_h)
 
 float HandTracker::matchScore(const Rect2f& pred, const Rect2f& det, float iou_thresh,
                               float center_thresh) {
-    const float ov = iou(pred, det);
+    const float ov = rectIou(pred, det);
     if (ov >= iou_thresh) {
         return ov;
     }
@@ -338,7 +330,7 @@ void HandTracker::clearAll() {
 
 bool HandTracker::isNearAnyTrack(const Rect2f& det, int frame_w, int frame_h) const {
     for (const auto& entry : entries_) {
-        const Rect2f pred = predictBox(entry->track, frame_w, frame_h);
+        const Rect2f pred = associationPredict(*entry, frame_w, frame_h);
         if (matchScore(pred, det, iou_match_thresh_, center_match_thresh_) > 0.f) {
             return true;
         }
@@ -465,9 +457,17 @@ bool HandTracker::updateVisualTracker(TrackEntry& entry, const cv::Mat& frame_bg
     return true;
 }
 
-int HandTracker::findBestDetection(const HandTrack& track, const std::vector<HandDetection>& dets,
+Rect2f HandTracker::associationPredict(const TrackEntry& entry, int frame_w, int frame_h) const {
+    if (kalman_assoc_ && entry.kalman.inited) {
+        return kalmanPredictBox(const_cast<TrackEntry&>(entry));
+    }
+    return predictBox(entry.track, frame_w, frame_h);
+}
+
+int HandTracker::findBestDetection(const TrackEntry& entry,
+                                   const std::vector<HandDetection>& dets,
                                    const std::vector<bool>& used, int frame_w, int frame_h) const {
-    const Rect2f pred = predictBox(track, frame_w, frame_h);
+    const Rect2f pred = associationPredict(entry, frame_w, frame_h);
     float best_score = 0.f;
     int best_idx = -1;
     for (size_t i = 0; i < dets.size(); ++i) {
@@ -544,14 +544,14 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
             continue;
         }
 
-        int best_idx = findBestDetection(entry.track, high_detections, high_used, frame_w, frame_h);
+        int best_idx = findBestDetection(entry, high_detections, high_used, frame_w, frame_h);
         if (best_idx >= 0) {
-            const Rect2f pred = predictBox(entry.track, frame_w, frame_h);
+            const Rect2f pred = associationPredict(entry, frame_w, frame_h);
             const Rect2f& det_box = high_detections[static_cast<size_t>(best_idx)].box;
-            const float ov = iou(pred, det_box);
+            const float ov = rectIou(pred, det_box);
             const float cd = centerDistanceNorm(
                 entry.track.has_smoothed_box ? entry.track.smoothed_box : pred, det_box);
-            if (ov < 0.12f && cd > 0.75f) {
+            if (ov < 0.08f && cd > 0.85f) {
                 best_idx = -1;
             }
         }
@@ -561,7 +561,7 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
             continue;
         }
 
-        best_idx = findBestDetection(entry.track, low_detections, low_used, frame_w, frame_h);
+        best_idx = findBestDetection(entry, low_detections, low_used, frame_w, frame_h);
         if (best_idx >= 0) {
             const auto& det = low_detections[static_cast<size_t>(best_idx)];
             const float old_area = entry.track.has_smoothed_box ? entry.track.smoothed_box.area()
@@ -603,6 +603,21 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
                 entry.track.outer_streak >= zone_exit_frames_) {
                 entry.track.quality = TrackQuality::Stale;
                 entry.track.active = false;
+            }
+            continue;
+        }
+
+        if (entry.track.rknn_missed > rknn_state_limit_) {
+            entry.cv_tracker.release();
+            entry.corr_tpl.release();
+            entry.lk_pts.clear();
+            entry.visual_fail = visual_fail_limit_;
+            entry.track.missed_frames += 1;
+            if (entry.track.rknn_missed > rknn_show_limit_) {
+                entry.track.quality = TrackQuality::Stale;
+                entry.track.active = false;
+            } else {
+                entry.track.quality = TrackQuality::Predicted;
             }
             continue;
         }
@@ -656,6 +671,10 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
         }
         if (isNearAnyTrack(high_detections[i].box, frame_w, frame_h)) {
             ++skip_near;
+            continue;
+        }
+        if (high_detections[i].score < spawn_min_score_) {
+            ++skip_roi;
             continue;
         }
         if (!boxOkForTrack(high_detections[i].box, frame_w, frame_h)) {

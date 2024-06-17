@@ -34,6 +34,7 @@ fridge_link_rknn(fridge_runtime)
 # ---------------------------------------------------------------------------
 add_library(fridge_vision
     src/vision/yolo_v8_decoder.cpp
+    src/vision/rknn_layout_utils.cpp
     src/vision/hand_detector.cpp
     src/vision/async_hand_detector.cpp
     src/vision/async_item_detector.cpp

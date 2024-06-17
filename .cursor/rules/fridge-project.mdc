@@ -39,7 +39,10 @@ core → runtime → vision → {perception, gesture, event, inventory, session}
 - Use `std::optional` for nullable values, `std::unique_ptr` for ownership
 - Use `const` on read-only methods and parameters
 - Replace magic numbers with named `constexpr` or `AppConfig` fields
-- Shared geometry helpers live in `include/fridge/core/types.hpp` (`rectIou`)
+- Shared geometry helpers live in `include/fridge/core/types.hpp` (`rectIou`, `expandRect`, `rectCenterInside`)
+- Frame prep helpers in `include/fridge/vision/detect_frame_prep.hpp` (`resizeBgrMaxWidth`, `roiRectFromConfig`)
+- RKNN layout probes in `include/fridge/vision/rknn_layout_utils.hpp`
+- Generic NMS in `include/fridge/vision/nms_utils.hpp`
 - Minimize scope: focused diffs, no unrelated refactors
 
 ## Concurrency

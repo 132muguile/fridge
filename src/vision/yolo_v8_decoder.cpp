@@ -4,6 +4,10 @@
 #include <cmath>
 #include <iostream>
 
+#include "fridge/core/types.hpp"
+#include "fridge/vision/detection.hpp"
+#include "fridge/vision/nms_utils.hpp"
+
 namespace fridge {
 namespace {
 
@@ -19,35 +23,13 @@ float toProbability(float raw) {
     return sigmoid(raw);
 }
 
-float boxIou(const Detection& a, const Detection& b) {
-    const float x1 = std::max(a.x1, b.x1);
-    const float y1 = std::max(a.y1, b.y1);
-    const float x2 = std::min(a.x2, b.x2);
-    const float y2 = std::min(a.y2, b.y2);
-    const float inter = std::max(0.f, x2 - x1) * std::max(0.f, y2 - y1);
-    const float area_a = std::max(0.f, a.x2 - a.x1) * std::max(0.f, a.y2 - a.y1);
-    const float area_b = std::max(0.f, b.x2 - b.x1) * std::max(0.f, b.y2 - b.y1);
-    const float uni = area_a + area_b - inter;
-    return uni > 0.f ? inter / uni : 0.f;
-}
-
 std::vector<Detection> nms(std::vector<Detection> dets, float nms_thresh) {
-    std::sort(dets.begin(), dets.end(),
-              [](const Detection& a, const Detection& b) { return a.score > b.score; });
-    std::vector<Detection> kept;
-    std::vector<bool> removed(dets.size(), false);
-    for (size_t i = 0; i < dets.size(); ++i) {
-        if (removed[i]) {
-            continue;
-        }
-        kept.push_back(dets[i]);
-        for (size_t j = i + 1; j < dets.size(); ++j) {
-            if (!removed[j] && boxIou(dets[i], dets[j]) > nms_thresh) {
-                removed[j] = true;
-            }
-        }
-    }
-    return kept;
+    return nmsGreedy(
+        std::move(dets), nms_thresh,
+        [](const Detection& a, const Detection& b) {
+            return rectIou(detectionRect(a), detectionRect(b));
+        },
+        [](const Detection&, const Detection&) { return true; });
 }
 
 bool validBox(const Detection& d, int origin_w, int origin_h, int min_box_px, float min_area_ratio,

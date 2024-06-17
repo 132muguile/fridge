@@ -6,43 +6,11 @@
 
 #include "fridge/runtime/rknn/rknn_engine.hpp"
 #include "fridge/vision/item_tile_infer.hpp"
+#include "fridge/vision/rknn_layout_utils.hpp"
 #include "fridge/vision/yolo_v8_decoder.hpp"
 
 namespace fridge {
 namespace {
-
-bool layoutFromConfig(const std::string& mode, bool model_box_major, bool& box_major_out) {
-    if (mode == "box-major" || mode == "box_major") {
-        box_major_out = true;
-        return true;
-    }
-    if (mode == "ch-major" || mode == "ch_major") {
-        box_major_out = false;
-        return true;
-    }
-    if (mode == "model" || mode.empty()) {
-        box_major_out = model_box_major;
-        return true;
-    }
-    std::cerr << "[ItemDetector] unknown item_rknn_output_layout=" << mode
-              << " use box-major or ch-major\n";
-    return false;
-}
-
-void applyOutputLayoutOverride(InferOutput& output, const std::string& layout_mode) {
-    bool box_major = output.yolo.box_major_layout;
-    if (layoutFromConfig(layout_mode, output.yolo.box_major_layout, box_major)) {
-        output.yolo.box_major_layout = box_major;
-    }
-}
-
-bool classificationChannelsDead(const LayoutScoreProbe& probe) {
-    return probe.ch_major_max <= 1e-6f && probe.tensor_max > 1.5f;
-}
-
-bool bogusBoxMajorScores(const LayoutScoreProbe& probe) {
-    return probe.ch_major_max <= 1e-6f && probe.box_major_max > 0.5f;
-}
 
 std::string trimCopy(const std::string& s) {
     size_t start = 0;
@@ -155,7 +123,8 @@ bool ItemDetector::init(const AppConfig& cfg) {
     if (ready_) {
         const auto shape = engine_->inputShape();
         bool box_major = false;
-        layoutFromConfig(cfg.item_rknn_output_layout, false, box_major);
+        resolveRknnBoxMajorLayout(cfg.item_rknn_output_layout, false, box_major, "ItemDetector",
+                                  RknnModelLayoutFallback::FromTensor);
         std::cout << "[ItemDetector] ready model=" << cfg.item_model_path << " input="
                   << shape.width << "x" << shape.height << " conf>=" << cfg.item_conf_threshold
                   << " nms=" << cfg.item_nms_threshold
@@ -193,19 +162,21 @@ std::vector<ItemDetection> ItemDetector::detectOnMat(const cv::Mat& bgr, bool co
         return {};
     }
 
-    applyOutputLayoutOverride(output, cfg_.item_rknn_output_layout);
+    applyRknnOutputLayout(output, cfg_.item_rknn_output_layout, output.yolo.box_major_layout,
+                          "ItemDetector", RknnModelLayoutFallback::FromTensor);
     const LayoutScoreProbe probe = decoder_.probeLayoutScores(output);
 
-    if (classificationChannelsDead(probe) || bogusBoxMajorScores(probe)) {
-        if (!warned_dead_conf_) {
-            warned_dead_conf_ = true;
-            std::cerr << "[ItemDetector] *** RKNN classification channels are ALL ZERO (ch4+) "
-                         "while box channels have data (tensor_max=" << probe.tensor_max
-                         << "). The model '" << cfg_.item_model_path
-                         << "' is mis-converted: do NOT use box-major (it reads coords as scores "
-                         "and causes fake apple 1.00). Re-export the .rknn with classification "
-                         "branch intact; verify ONNX class scores with onnxruntime first.\n";
+    if (classificationChannelsDead(probe)) {
+        warnRknnLayoutIssueOnce(warned_dead_conf_, "ItemDetector", cfg_.item_model_path, probe,
+                                RknnLayoutIssue::DeadClassification);
+        if (count_infer) {
+            ++infer_count_;
         }
+        return {};
+    }
+    if (bogusBoxMajorScores(probe)) {
+        warnRknnLayoutIssueOnce(warned_dead_conf_, "ItemDetector", cfg_.item_model_path, probe,
+                                RknnLayoutIssue::BogusBoxMajor);
         if (count_infer) {
             ++infer_count_;
         }

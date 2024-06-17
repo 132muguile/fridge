@@ -20,6 +20,21 @@ struct Rect2f {
     float area() const { return width() * height(); }
 };
 
+/** Expand an axis-aligned box by ratio of its width/height. */
+inline Rect2f expandRect(const Rect2f& box, float expand_ratio) {
+    const float w = std::max(1.f, box.width());
+    const float h = std::max(1.f, box.height());
+    const float pad_x = w * expand_ratio;
+    const float pad_y = h * expand_ratio;
+    return {box.x1 - pad_x, box.y1 - pad_y, box.x2 + pad_x, box.y2 + pad_y};
+}
+
+/** True when the center of inner lies inside outer. */
+inline bool rectCenterInside(const Rect2f& inner, const Rect2f& outer) {
+    return inner.centerX() >= outer.x1 && inner.centerX() <= outer.x2 &&
+           inner.centerY() >= outer.y1 && inner.centerY() <= outer.y2;
+}
+
 /** Intersection-over-union for axis-aligned rectangles. */
 inline float rectIou(const Rect2f& a, const Rect2f& b) {
     const float x1 = std::max(a.x1, b.x1);

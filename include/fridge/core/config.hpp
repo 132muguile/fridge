@@ -67,6 +67,10 @@ struct AppConfig {
     bool draw_raw_decode_only = false;
     int track_hold_frames = 60;
     int track_min_display_frames = 1;
+    /** Min RKNN score to spawn a new hand track (reduces false positives). */
+    float track_spawn_min_score = 0.48f;
+    /** Use Kalman prediction (not history-only) for det-to-track association. */
+    bool track_kalman_assoc = true;
     int track_max_missed_frames = 120;
     float track_iou_thresh = 0.18f;
     float track_center_match_thresh = 0.65f;

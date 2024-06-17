@@ -8,20 +8,6 @@ namespace fridge {
 
 namespace {
 
-Rect2f expandBox(const Rect2f& b, float expand_ratio) {
-    const float w = std::max(1.f, b.x2 - b.x1);
-    const float h = std::max(1.f, b.y2 - b.y1);
-    const float pad_x = w * expand_ratio;
-    const float pad_y = h * expand_ratio;
-    return {b.x1 - pad_x, b.y1 - pad_y, b.x2 + pad_x, b.y2 + pad_y};
-}
-
-bool centerInside(const Rect2f& inner, const Rect2f& outer) {
-    const float cx = 0.5f * (inner.x1 + inner.x2);
-    const float cy = 0.5f * (inner.y1 + inner.y2);
-    return cx >= outer.x1 && cx <= outer.x2 && cy >= outer.y1 && cy <= outer.y2;
-}
-
 HandHeldEvidence votePhase(const std::vector<HandHeldFrameSample>& samples, int vote_min) {
     HandHeldEvidence out;
     if (samples.empty()) {
@@ -62,7 +48,7 @@ HandHeldEvidence votePhase(const std::vector<HandHeldFrameSample>& samples, int 
 HandHeldFrameSample detectHandHeldOnFrame(const AppConfig& cfg, const Rect2f& hand_box,
                                           const std::vector<ItemDetection>& items) {
     HandHeldFrameSample out;
-    const Rect2f expanded = expandBox(hand_box, cfg.hand_held_box_expand);
+    const Rect2f expanded = expandRect(hand_box, cfg.hand_held_box_expand);
     const float min_score = cfg.hand_held_min_item_score;
     const float min_iou = cfg.hand_held_min_iou;
 
@@ -70,7 +56,7 @@ HandHeldFrameSample detectHandHeldOnFrame(const AppConfig& cfg, const Rect2f& ha
         if (it.score < min_score) {
             continue;
         }
-        if (!centerInside(it.box, expanded) && rectIou(it.box, expanded) < min_iou) {
+        if (!rectCenterInside(it.box, expanded) && rectIou(it.box, expanded) < min_iou) {
             continue;
         }
         if (!out.holding || it.score > out.best_score) {

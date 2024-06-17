@@ -1,32 +1,13 @@
 #include "fridge/vision/item_tile_infer.hpp"
 
+#include "fridge/vision/detect_frame_prep.hpp"
+#include "fridge/vision/nms_utils.hpp"
+
 #include <algorithm>
 #include <cmath>
 
-#include <opencv2/imgproc.hpp>
-
 namespace fridge {
 namespace {
-
-cv::Mat resizeMaxWidth(const cv::Mat& frame, int max_width) {
-    if (frame.empty() || max_width <= 0 || frame.cols <= max_width) {
-        return frame;
-    }
-    const double scale = static_cast<double>(max_width) / static_cast<double>(frame.cols);
-    cv::Mat out;
-    cv::resize(frame, out, cv::Size(), scale, scale, cv::INTER_AREA);
-    return out;
-}
-
-void roiRectPixels(const cv::Mat& frame, const AppConfig& cfg, int& x1, int& y1, int& x2, int& y2) {
-    const int w = frame.cols;
-    const int h = frame.rows;
-    const float m = cfg.detect_roi_margin;
-    x1 = std::max(0, static_cast<int>((cfg.roi_inner_x_min - m) * w));
-    y1 = std::max(0, static_cast<int>((cfg.roi_inner_y_min - m) * h));
-    x2 = std::min(w, static_cast<int>((cfg.roi_inner_x_max + m) * w));
-    y2 = std::min(h, static_cast<int>((cfg.roi_inner_y_max + m) * h));
-}
 
 ItemTile makeTile(const cv::Mat& full_bgr, int abs_x1, int abs_y1, int abs_x2, int abs_y2,
                   int max_width) {
@@ -46,17 +27,10 @@ ItemTile makeTile(const cv::Mat& full_bgr, int abs_x1, int abs_y1, int abs_x2, i
     tile.prep.map_h = crop.rows;
     tile.prep.offset_x = abs_x1;
     tile.prep.offset_y = abs_y1;
-    tile.bgr = resizeMaxWidth(crop, max_width);
+    tile.bgr = resizeBgrMaxWidth(crop, max_width);
     tile.prep.detect_w = tile.bgr.cols;
     tile.prep.detect_h = tile.bgr.rows;
-    tile.prep.to_map_x = tile.prep.map_w > 0 && tile.prep.detect_w > 0
-                             ? static_cast<float>(tile.prep.map_w) /
-                                   static_cast<float>(tile.prep.detect_w)
-                             : 1.f;
-    tile.prep.to_map_y = tile.prep.map_h > 0 && tile.prep.detect_h > 0
-                             ? static_cast<float>(tile.prep.map_h) /
-                                   static_cast<float>(tile.prep.detect_h)
-                             : 1.f;
+    finalizeDetectPrepGeometry(tile.prep);
     return tile;
 }
 
@@ -77,11 +51,11 @@ std::vector<ItemTile> buildItemRoiTiles(const cv::Mat& full_bgr, const AppConfig
         return tiles;
     }
 
-    int roi_x1 = 0;
-    int roi_y1 = 0;
-    int roi_x2 = full_bgr.cols;
-    int roi_y2 = full_bgr.rows;
-    roiRectPixels(full_bgr, cfg, roi_x1, roi_y1, roi_x2, roi_y2);
+    const Rect2f roi = roiRectFromConfig(full_bgr.cols, full_bgr.rows, cfg);
+    const int roi_x1 = static_cast<int>(roi.x1);
+    const int roi_y1 = static_cast<int>(roi.y1);
+    const int roi_x2 = static_cast<int>(roi.x2);
+    const int roi_y2 = static_cast<int>(roi.y2);
     const int roi_w = roi_x2 - roi_x1;
     const int roi_h = roi_y2 - roi_y1;
     if (roi_w <= 64 || roi_h <= 64) {
@@ -118,31 +92,10 @@ std::vector<ItemTile> buildItemRoiTiles(const cv::Mat& full_bgr, const AppConfig
 }
 
 std::vector<ItemDetection> nmsItemDetections(std::vector<ItemDetection> items, float nms_thresh) {
-    if (items.size() <= 1) {
-        return items;
-    }
-    nms_thresh = std::max(0.05f, std::min(0.95f, nms_thresh));
-    std::sort(items.begin(), items.end(),
-              [](const ItemDetection& a, const ItemDetection& b) { return a.score > b.score; });
-
-    std::vector<ItemDetection> kept;
-    std::vector<bool> removed(items.size(), false);
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (removed[i]) {
-            continue;
-        }
-        kept.push_back(items[i]);
-        for (size_t j = i + 1; j < items.size(); ++j) {
-            if (removed[j]) {
-                continue;
-            }
-            if (items[i].class_name == items[j].class_name &&
-                rectIou(items[i].box, items[j].box) > nms_thresh) {
-                removed[j] = true;
-            }
-        }
-    }
-    return kept;
+    return nmsGreedy(
+        std::move(items), nms_thresh,
+        [](const ItemDetection& a, const ItemDetection& b) { return rectIou(a.box, b.box); },
+        [](const ItemDetection& a, const ItemDetection& b) { return a.class_name == b.class_name; });
 }
 
 }  // namespace fridge

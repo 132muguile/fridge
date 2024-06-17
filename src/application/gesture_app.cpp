@@ -72,7 +72,7 @@ void drawDetBoxes(cv::Mat& img, const std::vector<HandDetection>& dets, const cv
 void drawTrackBoxes(cv::Mat& img, const std::vector<HandTrack>& tracks, const cv::Scalar& color,
                     int thickness) {
     for (const auto& t : tracks) {
-        const auto& b = t.last.box;
+        const auto& b = t.has_smoothed_box ? t.smoothed_box : t.last.box;
         cv::rectangle(img, cv::Point(static_cast<int>(b.x1), static_cast<int>(b.y1)),
                       cv::Point(static_cast<int>(b.x2), static_cast<int>(b.y2)), color, thickness);
         std::ostringstream label;
@@ -268,7 +268,8 @@ GestureApp::GestureApp(AppConfig cfg)
                cfg.track_min_display_frames, cfg.visual_tracker, cfg.visual_fail_limit,
                cfg.rknn_state_limit, cfg.rknn_show_limit, cfg.rknn_lost_limit,
                cfg.track_low_max_area_growth, cfg.track_display_max_width_ratio,
-               cfg.track_display_max_height_ratio, cfg.track_debug_log),
+               cfg.track_display_max_height_ratio, cfg.track_debug_log,
+               cfg.track_spawn_min_score, cfg.track_kalman_assoc),
       recognizer_(cfg_),
       interaction_fsm_(cfg_, recognizer_),
       gate_(cfg_),
@@ -692,7 +693,14 @@ void GestureApp::drawItemDetections(cv::Mat& vis_frame) const {
     if (!cfg_.draw_item_boxes || last_item_detections_.empty()) {
         return;
     }
-    drawItemBoxes(vis_frame, last_item_detections_);
+    std::vector<ItemDetection> visible;
+    visible.reserve(last_item_detections_.size());
+    for (const auto& it : last_item_detections_) {
+        if (it.score >= cfg_.item_conf_threshold) {
+            visible.push_back(it);
+        }
+    }
+    drawItemBoxes(vis_frame, visible);
 }
 
 void GestureApp::resetInteractionOnDoorClose() {
@@ -901,6 +909,347 @@ bool GestureApp::shouldSubmitInfer(const cv::Mat& frame) {
     return run;
 }
 
+SessionGate GestureApp::adjustSessionGate(SessionGate sg, const FrameMeta& meta, DoorState door) {
+    if (!cfg_.item_timed_scan_enabled) {
+        return sg;
+    }
+    item_scan_scheduler_.tick(meta.timestamp_ms);
+    finalizeTimedScanWindows(meta);
+    if (item_scan_scheduler_.allowItemInfer(meta.timestamp_ms, door)) {
+        sg.allow_item_infer = true;
+    } else if (cfg_.item_infer_during_hand_session && door == DoorState::Open &&
+               session_.handItemInferActive(meta.timestamp_ms)) {
+        sg.allow_item_infer = true;
+    }
+    if (door == DoorState::Open && !item_scan_scheduler_.allowHandInfer(meta.timestamp_ms, door)) {
+        sg.allow_hand_infer = false;
+        sg.allow_gesture_candidates = false;
+    }
+    return sg;
+}
+
+void GestureApp::updatePreHandStreamStatus(DoorState door, const SessionGate& sg,
+                                           int64_t timestamp_ms) {
+    if (door_sensor_.active()) {
+        stream_status_line1_ = std::string("door=") + doorStateName(door_sensor_.state());
+    } else {
+        stream_status_line1_ = "door=unavailable";
+    }
+    if (sg.allow_item_infer || item_scan_scheduler_.scanning() ||
+        (cfg_.item_infer_during_hand_session && session_.handItemInferActive(timestamp_ms))) {
+        stream_status_line2_ = std::string("item_scan n=") +
+                               std::to_string(last_item_detections_.size());
+        if (cfg_.item_timed_scan_enabled && item_scan_scheduler_.scanning()) {
+            stream_status_line2_ += " | " + std::string(item_scan_scheduler_.phaseName());
+        }
+    } else {
+        stream_status_line2_ = std::string("phase=") + sessionBootstrapPhaseName(sg.phase);
+        if (!sg.allow_hand_infer) {
+            stream_status_line2_ += " | infer=paused";
+        }
+    }
+}
+
+bool GestureApp::processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& meta) {
+    HandDetectResult det;
+    DetectFramePrep det_prep;
+    uint64_t seq = 0;
+    if (!async_detector_.consumeIfNew(det, det_prep, seq)) {
+        cached_tracks_ = tracker_.update(frame, {}, {}, meta.width, meta.height, false);
+        return false;
+    }
+
+    ++infer_frame_count_;
+    last_consumed_seq_ = seq;
+    const int raw_high = static_cast<int>(det.high.size());
+
+    mapDetectionsToFullFrame(det.high, det_prep, frame.cols, frame.rows);
+    mapDetectionsToFullFrame(det.low, det_prep, frame.cols, frame.rows);
+
+    last_mapped_high_ = det.high;
+    last_raw_decode_ = det.high;
+
+    if (cfg_.draw_raw_decode_only) {
+        std::cout << "[raw-only] raw=" << det.high.size() << " (bypassing roi/sanity/tracker)"
+                  << " max=" << det.max_score << " ch_major_max=" << det.ch_major_max
+                  << " box_major_max=" << det.box_major_max << "\n";
+        for (size_t i = 0; i < det.high.size(); ++i) {
+            const auto& b = det.high[i].box;
+            std::cout << "  raw#" << i << " score=" << det.high[i].score << " xyxy=(" << b.x1
+                      << "," << b.y1 << "," << b.x2 << "," << b.y2 << ")\n";
+        }
+    }
+
+    if (cfg_.debug_draw_pipeline) {
+        debug_raw_high_ = det.high;
+        debug_prep_ = det_prep;
+        debug_prep_seq_ = seq;
+        logRawDetections(debug_raw_high_, meta.width, meta.height, cfg_, det_prep, seq);
+    }
+
+    if (cfg_.detect_center_y_min > 0.f) {
+        filterDetectionsByCenterY(det.high, frame.rows, cfg_.detect_center_y_min);
+        filterDetectionsByCenterY(det.low, frame.rows, cfg_.detect_center_y_min);
+    }
+
+    filterDetectRoi(det.high, frame.cols, frame.rows, cfg_);
+    filterDetectRoi(det.low, frame.cols, frame.rows, cfg_);
+    const int after_roi_high = static_cast<int>(det.high.size());
+    if (cfg_.debug_draw_pipeline) {
+        debug_roi_high_ = det.high;
+    }
+
+    AppConfig filter_cfg = cfg_;
+    const RoiMotionState* motion_ptr = nullptr;
+    if (last_motion_score_ < cfg_.motion_wakeup_threshold) {
+        filter_cfg.box_motion_overlap_min = 0.06f;
+        motion_ptr = &motion_state_;
+    }
+    filterHandDetections(det.high, meta.width, meta.height, filter_cfg, motion_ptr);
+    filterHandDetections(det.low, meta.width, meta.height, filter_cfg, motion_ptr);
+    const int after_sanity_high = static_cast<int>(det.high.size());
+    if (cfg_.debug_draw_pipeline) {
+        debug_sanity_high_ = det.high;
+    }
+
+    if (!cfg_.log_quiet || cfg_.post_log_verbose) {
+        const bool log_post = shouldLogPost(raw_high, after_roi_high, after_sanity_high);
+        const bool sanity_drop = raw_high > 0 && after_sanity_high == 0;
+        if (log_post || sanity_drop) {
+            if (cfg_.post_log_verbose && !det.high.empty()) {
+                std::cout << "[post] map det=" << det_prep.detect_w << "x" << det_prep.detect_h
+                          << " src=" << det_prep.map_w << "x" << det_prep.map_h << " full="
+                          << frame.cols << "x" << frame.rows << " scale=(" << det_prep.to_map_x
+                          << "," << det_prep.to_map_y << ") off=(" << det_prep.offset_x << ","
+                          << det_prep.offset_y << ")\n";
+                for (size_t i = 0; i < det.high.size(); ++i) {
+                    const auto& b = det.high[i].box;
+                    const float roi_ov = boxOverlapFractionInRoi(
+                        b, frame.cols, frame.rows, cfg_.roi_inner_x_min, cfg_.roi_inner_x_max,
+                        cfg_.roi_inner_y_min, cfg_.roi_inner_y_max, cfg_.detect_roi_margin);
+                    std::cout << "[post] det" << i << " score=" << det.high[i].score << " xyxy=("
+                              << b.x1 << "," << b.y1 << "," << b.x2 << "," << b.y2
+                              << ") roi_ov=" << roi_ov << "\n";
+                }
+            }
+            std::cout << "[post] seq=" << seq << " raw=" << raw_high << " roi=" << after_roi_high
+                      << " sanity=" << after_sanity_high << " max=" << det.max_score << "\n";
+        }
+    }
+
+    last_post_raw_ = raw_high;
+    last_post_roi_ = after_roi_high;
+    last_post_sanity_ = after_sanity_high;
+    last_det_high_ = det.high;
+    cached_tracks_ = tracker_.update(frame, det.high, det.low, meta.width, meta.height, true);
+
+    if (!cfg_.log_quiet || cfg_.post_log_verbose) {
+        if (det.high.empty()) {
+            ++hand_zero_det_streak_;
+            if (hand_zero_det_streak_ == 1 || hand_zero_det_streak_ == cfg_.rknn_show_limit) {
+                std::cout << "[detect] RKNN empty x" << hand_zero_det_streak_ << " async#"
+                          << async_detector_.inferCount() << "\n";
+            }
+        } else {
+            if (hand_zero_det_streak_ > 0) {
+                std::cout << "[detect] RKNN hand back after " << hand_zero_det_streak_
+                          << " empty inferences\n";
+            }
+            hand_zero_det_streak_ = 0;
+        }
+    }
+    return true;
+}
+
+std::vector<HandTrack> GestureApp::buildHandDrawList(const FrameMeta& meta,
+                                                     bool new_rknn) const {
+    std::vector<HandTrack> draw_list = cached_tracks_;
+    if (cfg_.track_require_roi) {
+        draw_list.erase(std::remove_if(draw_list.begin(), draw_list.end(),
+                                       [&](const HandTrack& t) {
+                                           return !centerInRoiBox(t.last.box, meta.width,
+                                                                  meta.height, cfg_);
+                                       }),
+                        draw_list.end());
+    }
+    draw_list.erase(
+        std::remove_if(draw_list.begin(), draw_list.end(),
+                       [&](const HandTrack& t) {
+                           const Rect2f b = t.has_smoothed_box ? t.smoothed_box : t.last.box;
+                           if (!handCenterInRoi(b, meta.width, meta.height, cfg_.roi_inner_x_min,
+                                                cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
+                                                cfg_.roi_inner_y_max, cfg_.detect_roi_margin)) {
+                               return true;
+                           }
+                           return boxOverlapFractionInRoi(
+                                      b, meta.width, meta.height, cfg_.roi_inner_x_min,
+                                      cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
+                                      cfg_.roi_inner_y_max, cfg_.detect_roi_margin) <=
+                                  cfg_.roi_outside_overlap;
+                       }),
+        draw_list.end());
+    draw_list.erase(
+        std::remove_if(draw_list.begin(), draw_list.end(),
+                       [&](const HandTrack& t) {
+                           return t.age_frames < cfg_.track_min_display_frames ||
+                                  !t.has_smoothed_box;
+                       }),
+        draw_list.end());
+    draw_list.erase(
+        std::remove_if(draw_list.begin(), draw_list.end(),
+                       [&](const HandTrack& t) {
+                           return t.rknn_missed > cfg_.rknn_show_limit ||
+                                  t.quality == TrackQuality::Stale ||
+                                  t.quality == TrackQuality::Lost;
+                       }),
+        draw_list.end());
+    if (cfg_.max_display_hands > 0 &&
+        static_cast<int>(draw_list.size()) > cfg_.max_display_hands) {
+        const HandTrack* primary = pickPrimaryTrack(draw_list, meta.width, meta.height, cfg_);
+        draw_list.clear();
+        if (primary) {
+            draw_list.push_back(*primary);
+        }
+    }
+    const HandTrack* primary = pickPrimaryTrack(draw_list, meta.width, meta.height, cfg_);
+    if (primary && primary->rknn_missed > cfg_.rknn_show_limit) {
+        draw_list.clear();
+    }
+    return draw_list;
+}
+
+void GestureApp::drawHandVisualization(cv::Mat& vis_frame,
+                                       const std::vector<HandTrack>& draw_list,
+                                       const HandTrack* primary, bool new_rknn) {
+    if (cfg_.debug_draw_pipeline) {
+        drawDetectPrepRegion(vis_frame, debug_prep_);
+        drawDetBoxes(vis_frame, debug_raw_high_, kRed, 2, "R");
+        drawDetBoxes(vis_frame, debug_roi_high_, kOrange, 2, "O");
+        drawDetBoxes(vis_frame, debug_sanity_high_, kGreen, 2, "G");
+        drawTrackBoxes(vis_frame, cached_tracks_, kBlue, 2);
+        cv::putText(vis_frame, "R=raw O=roi G=sanity B=track M=crop",
+                    cv::Point(12, vis_frame.rows - 44), cv::FONT_HERSHEY_SIMPLEX, 0.55, kYellow, 2);
+        std::ostringstream prep_hud;
+        prep_hud << "prep seq=" << debug_prep_seq_ << " off=" << debug_prep_.offset_x << ","
+                 << debug_prep_.offset_y << " map=" << debug_prep_.to_map_x << "x"
+                 << debug_prep_.to_map_y;
+        cv::putText(vis_frame, prep_hud.str(), cv::Point(12, vis_frame.rows - 24),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.5, kMagenta, 1);
+    }
+    if (cfg_.draw_detection_boxes && new_rknn && !last_mapped_high_.empty()) {
+        drawDetBoxes(vis_frame, last_mapped_high_, kRed, 2, "det");
+    }
+    if (cfg_.debug_draw_pipeline) {
+        return;
+    }
+    for (const auto& t : draw_list) {
+        const auto& b = t.has_smoothed_box ? t.smoothed_box : t.last.box;
+        const int thickness = (primary && primary->id == t.id) ? 3 : 2;
+        const cv::Scalar color = colorForQuality(t.quality);
+        cv::rectangle(vis_frame, cv::Point(static_cast<int>(b.x1), static_cast<int>(b.y1)),
+                      cv::Point(static_cast<int>(b.x2), static_cast<int>(b.y2)), color, thickness);
+        std::ostringstream label;
+        label.precision(2);
+        label << std::fixed << "hand " << t.last.score << " " << trackQualityName(t.quality)
+              << " " << handZoneName(t.zone);
+        cv::putText(vis_frame, label.str(),
+                    cv::Point(static_cast<int>(b.x1), std::max(20, static_cast<int>(b.y1) - 6)),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.65, color, 2);
+    }
+}
+
+TrackInteractionUpdate GestureApp::processInteractionFsm(cv::Mat& vis_frame,
+                                                         const FrameMeta& meta) {
+    const auto fsm_out =
+        interaction_fsm_.update(cached_tracks_, vis_frame.cols, vis_frame.rows);
+    last_fsm_state_ = fsm_out.state;
+
+    const HandTrack* fsm_hand = nullptr;
+    for (const auto& t : cached_tracks_) {
+        if (t.id == fsm_out.active_track_id) {
+            fsm_hand = &t;
+            break;
+        }
+    }
+    if (!fsm_hand) {
+        fsm_hand = pickStableTrack(cached_tracks_, vis_frame.cols, vis_frame.rows, cfg_);
+    }
+
+    if (fsm_out.lifecycle == InteractionLifecycle::HandEnter) {
+        last_event_text_ = "hand_enter";
+    } else if (fsm_out.lifecycle == InteractionLifecycle::HandLeave) {
+        last_event_text_ = "hand_leave";
+        if (fsm_out.gesture.type != GestureType::None && fsm_hand) {
+            const auto& b = fsm_hand->last.box;
+            cv::putText(vis_frame, gestureTypeName(fsm_out.gesture.type),
+                        cv::Point(static_cast<int>(b.x1), static_cast<int>(b.y2) + 20),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.7, kGreen, 2);
+        }
+    }
+    emitFsmEvent(fsm_out, meta.timestamp_ms, fsm_hand, vis_frame);
+    return fsm_out;
+}
+
+void GestureApp::updateHandStreamHud(cv::Mat& vis_frame, const TrackInteractionUpdate& fsm_out,
+                                     const HandTrack* primary) {
+    if (primary) {
+        if (primary->zone != last_hud_zone_) {
+            if (cfg_.log_quiet && !cfg_.post_log_verbose) {
+                if (primary->zone == HandZone::Inside) {
+                    std::cout << "[zone] enter id=" << primary->id << "\n";
+                } else if (last_hud_zone_ == HandZone::Inside) {
+                    std::cout << "[zone] leave id=" << primary->id << "\n";
+                }
+            } else if (primary->id != last_hud_track_id_ || primary->zone != last_hud_zone_) {
+                std::cout << "[zone] id=" << primary->id << " "
+                          << handZoneName(last_hud_zone_) << " -> "
+                          << handZoneName(primary->zone) << "\n";
+            }
+            last_hud_zone_ = primary->zone;
+            last_hud_track_id_ = primary->id;
+        }
+        std::ostringstream hud;
+        hud << "id=" << primary->id << " q=" << trackQualityName(primary->quality)
+            << " zone=" << handZoneName(primary->zone) << " ov=" << primary->roi_overlap
+            << " fsm=" << interactionFsmStateName(fsm_out.state)
+            << " dwell=" << fsm_out.inside_dwell_frames << " miss=" << primary->missed_frames
+            << " rknn_miss=" << primary->rknn_missed << " trk=" << cached_tracks_.size()
+            << " det=" << last_det_high_.size() << " rknn=" << last_rknn_submit_tag_
+            << " mot=" << last_motion_score_ << " async#" << async_detector_.inferCount();
+        if (cfg_.show_window) {
+            cv::putText(vis_frame, hud.str(), cv::Point(12, 28), cv::FONT_HERSHEY_SIMPLEX, 0.65,
+                        kYellow, 2);
+        }
+        std::ostringstream s1;
+        s1 << "id=" << primary->id << " zone=" << handZoneName(primary->zone)
+           << " fsm=" << interactionFsmStateName(fsm_out.state)
+           << " dwell=" << fsm_out.inside_dwell_frames;
+        std::ostringstream s2;
+        s2 << "trk=" << cached_tracks_.size() << " det=" << last_det_high_.size() << " mot="
+           << std::fixed << std::setprecision(3) << last_motion_score_;
+        stream_status_line1_ = s1.str();
+        stream_status_line2_ = s2.str();
+        return;
+    }
+    std::ostringstream hud;
+    hud << "fsm=" << interactionFsmStateName(fsm_out.state) << " trk=" << cached_tracks_.size()
+        << " det=" << last_det_high_.size() << " rknn=" << last_rknn_submit_tag_
+        << " mot=" << last_motion_score_ << " scan/" << cfg_.infer_stride_idle
+        << " async#" << async_detector_.inferCount();
+    if (cfg_.show_window) {
+        cv::putText(vis_frame, hud.str(), cv::Point(12, 28), cv::FONT_HERSHEY_SIMPLEX, 0.65,
+                    kYellow, 2);
+    }
+    std::ostringstream s1;
+    s1 << "fsm=" << interactionFsmStateName(fsm_out.state) << " trk=" << cached_tracks_.size()
+       << " det=" << last_det_high_.size();
+    std::ostringstream s2;
+    s2 << "mot=" << std::fixed << std::setprecision(3) << last_motion_score_
+       << " rknn=" << last_rknn_submit_tag_;
+    stream_status_line1_ = s1.str();
+    stream_status_line2_ = s2.str();
+}
+
 bool GestureApp::runOnce(cv::Mat& vis_frame) {
     cv::Mat frame;
     FrameMeta meta;
@@ -917,22 +1266,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
         door = door_sensor_.state();
     }
 
-    SessionGate sg = session_.gate();
-    if (cfg_.item_timed_scan_enabled) {
-        item_scan_scheduler_.tick(meta.timestamp_ms);
-        finalizeTimedScanWindows(meta);
-        if (item_scan_scheduler_.allowItemInfer(meta.timestamp_ms, door)) {
-            sg.allow_item_infer = true;
-        } else if (cfg_.item_infer_during_hand_session && door == DoorState::Open &&
-                   session_.handItemInferActive(meta.timestamp_ms)) {
-            sg.allow_item_infer = true;
-        }
-        if (door == DoorState::Open &&
-            !item_scan_scheduler_.allowHandInfer(meta.timestamp_ms, door)) {
-            sg.allow_hand_infer = false;
-            sg.allow_gesture_candidates = false;
-        }
-    }
+    SessionGate sg = adjustSessionGate(session_.gate(), meta, door);
 
     runInteractionPipeline(frame, meta);
     if (cfg_.item_timed_scan_enabled) {
@@ -942,25 +1276,8 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     }
 
     drawItemDetections(vis_frame);
+    updatePreHandStreamStatus(door, sg, meta.timestamp_ms);
 
-    if (door_sensor_.active()) {
-        stream_status_line1_ = std::string("door=") + doorStateName(door_sensor_.state());
-    } else {
-        stream_status_line1_ = "door=unavailable";
-    }
-    if (sg.allow_item_infer || item_scan_scheduler_.scanning() ||
-        (cfg_.item_infer_during_hand_session && session_.handItemInferActive(meta.timestamp_ms))) {
-        stream_status_line2_ = std::string("item_scan n=") +
-                             std::to_string(last_item_detections_.size());
-        if (cfg_.item_timed_scan_enabled && item_scan_scheduler_.scanning()) {
-            stream_status_line2_ += " | " + std::string(item_scan_scheduler_.phaseName());
-        }
-    } else {
-        stream_status_line2_ = std::string("phase=") + sessionBootstrapPhaseName(sg.phase);
-        if (!sg.allow_hand_infer) {
-            stream_status_line2_ += " | infer=paused";
-        }
-    }
     if (!sg.allow_hand_infer) {
         finalizeStreamFrame(vis_frame);
         updateHttpStatus(nullptr);
@@ -982,295 +1299,22 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
         }
     }
 
-    bool new_rknn = false;
-    HandDetectResult det;
-    DetectFramePrep det_prep;
-    uint64_t seq = 0;
-    if (async_detector_.consumeIfNew(det, det_prep, seq)) {
-        new_rknn = true;
-        ++infer_frame_count_;
-        last_consumed_seq_ = seq;
-        const int raw_high = static_cast<int>(det.high.size());
-        const int raw_low = static_cast<int>(det.low.size());
-
-        mapDetectionsToFullFrame(det.high, det_prep, frame.cols, frame.rows);
-        mapDetectionsToFullFrame(det.low, det_prep, frame.cols, frame.rows);
-
-        last_mapped_high_ = det.high;
-
-        last_raw_decode_ = det.high;
-
-        if (cfg_.draw_raw_decode_only) {
-            std::cout << "[raw-only] raw=" << det.high.size() << " (bypassing roi/sanity/tracker)"
-                      << " max=" << det.max_score << " ch_major_max=" << det.ch_major_max
-                      << " box_major_max=" << det.box_major_max << "\n";
-            for (size_t i = 0; i < det.high.size(); ++i) {
-                const auto& b = det.high[i].box;
-                std::cout << "  raw#" << i << " score=" << det.high[i].score << " xyxy=(" << b.x1
-                          << "," << b.y1 << "," << b.x2 << "," << b.y2 << ")\n";
-            }
-        }
-
-        if (cfg_.debug_draw_pipeline) {
-            debug_raw_high_ = det.high;
-            debug_prep_ = det_prep;
-            debug_prep_seq_ = seq;
-            logRawDetections(debug_raw_high_, meta.width, meta.height, cfg_, det_prep, seq);
-        }
-
-        if (cfg_.detect_center_y_min > 0.f) {
-            filterDetectionsByCenterY(det.high, frame.rows, cfg_.detect_center_y_min);
-            filterDetectionsByCenterY(det.low, frame.rows, cfg_.detect_center_y_min);
-        }
-
-        filterDetectRoi(det.high, frame.cols, frame.rows, cfg_);
-        filterDetectRoi(det.low, frame.cols, frame.rows, cfg_);
-        const int after_roi_high = static_cast<int>(det.high.size());
-        const int after_roi_low = static_cast<int>(det.low.size());
-        if (cfg_.debug_draw_pipeline) {
-            debug_roi_high_ = det.high;
-        }
-
-        // Async 检测结果与当前帧 motion mask 可能错位，先禁用 motion overlap 参与删框。
-        AppConfig cfg_no_motion = cfg_;
-        cfg_no_motion.box_motion_overlap_min = 0.f;
-        filterHandDetections(det.high, meta.width, meta.height, cfg_no_motion, nullptr);
-        filterHandDetections(det.low, meta.width, meta.height, cfg_no_motion, nullptr);
-        const int after_sanity_high = static_cast<int>(det.high.size());
-        const int after_sanity_low = static_cast<int>(det.low.size());
-        if (cfg_.debug_draw_pipeline) {
-            debug_sanity_high_ = det.high;
-        }
-
-        if (!cfg_.log_quiet || cfg_.post_log_verbose) {
-            const bool log_post = shouldLogPost(raw_high, after_roi_high, after_sanity_high);
-            const bool sanity_drop = raw_high > 0 && after_sanity_high == 0;
-            if (log_post || sanity_drop) {
-                if (cfg_.post_log_verbose && !det.high.empty()) {
-                    std::cout << "[post] map det=" << det_prep.detect_w << "x" << det_prep.detect_h
-                              << " src=" << det_prep.map_w << "x" << det_prep.map_h << " full="
-                              << frame.cols << "x" << frame.rows << " scale=(" << det_prep.to_map_x
-                              << "," << det_prep.to_map_y << ") off=(" << det_prep.offset_x << ","
-                              << det_prep.offset_y << ")\n";
-                    for (size_t i = 0; i < det.high.size(); ++i) {
-                        const auto& b = det.high[i].box;
-                        const float roi_ov = boxOverlapFractionInRoi(
-                            b, frame.cols, frame.rows, cfg_.roi_inner_x_min, cfg_.roi_inner_x_max,
-                            cfg_.roi_inner_y_min, cfg_.roi_inner_y_max, cfg_.detect_roi_margin);
-                        std::cout << "[post] det" << i << " score=" << det.high[i].score
-                                  << " xyxy=(" << b.x1 << "," << b.y1 << "," << b.x2 << ","
-                                  << b.y2 << ") roi_ov=" << roi_ov << "\n";
-                    }
-                }
-                std::cout << "[post] seq=" << seq << " raw=" << raw_high << " roi=" << after_roi_high
-                          << " sanity=" << after_sanity_high << " max=" << det.max_score << "\n";
-            }
-        }
-
-        last_post_raw_ = raw_high;
-        last_post_roi_ = after_roi_high;
-        last_post_sanity_ = after_sanity_high;
-
-        last_det_high_ = det.high;
-        cached_tracks_ = tracker_.update(frame, det.high, det.low, meta.width, meta.height, true);
-
-        static int zero_det_streak = 0;
-        if (!cfg_.log_quiet || cfg_.post_log_verbose) {
-            if (det.high.empty()) {
-                ++zero_det_streak;
-                if (zero_det_streak == 1 || zero_det_streak == cfg_.rknn_show_limit) {
-                    std::cout << "[detect] RKNN empty x" << zero_det_streak << " async#"
-                              << async_detector_.inferCount() << "\n";
-                }
-            } else {
-                if (zero_det_streak > 0) {
-                    std::cout << "[detect] RKNN hand back after " << zero_det_streak
-                              << " empty inferences\n";
-                }
-                zero_det_streak = 0;
-            }
-        }
-    } else {
-        cached_tracks_ = tracker_.update(frame, {}, {}, meta.width, meta.height, false);
-    }
+    const bool new_rknn = processAsyncHandDetect(frame, meta);
 
     if (cfg_.draw_raw_decode_only) {
         drawInteractionRoi(vis_frame, cfg_);
         drawDetBoxes(vis_frame, last_raw_decode_, kRed, 2, "raw");
-        cv::putText(vis_frame, "RAW DECODE ONLY (no roi/sanity/tracker)",
-                    cv::Point(12, 28), cv::FONT_HERSHEY_SIMPLEX, 0.6, kYellow, 2);
+        cv::putText(vis_frame, "RAW DECODE ONLY (no roi/sanity/tracker)", cv::Point(12, 28),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.6, kYellow, 2);
         pushStream(vis_frame);
         return true;
     }
 
-    std::vector<HandTrack> draw_list = cached_tracks_;
-    if (cfg_.track_require_roi) {
-        draw_list.erase(std::remove_if(draw_list.begin(), draw_list.end(),
-                                       [&](const HandTrack& t) {
-                                           return !centerInRoiBox(t.last.box, meta.width,
-                                                                  meta.height, cfg_);
-                                       }),
-                        draw_list.end());
-    }
-    draw_list.erase(
-        std::remove_if(draw_list.begin(), draw_list.end(),
-                       [&](const HandTrack& t) {
-                           const Rect2f b =
-                               t.has_smoothed_box ? t.smoothed_box : t.last.box;
-                           if (!handCenterInRoi(b, meta.width, meta.height, cfg_.roi_inner_x_min,
-                                                cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
-                                                cfg_.roi_inner_y_max, cfg_.detect_roi_margin)) {
-                               return true;
-                           }
-                           return boxOverlapFractionInRoi(
-                                      b, meta.width, meta.height, cfg_.roi_inner_x_min,
-                                      cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
-                                      cfg_.roi_inner_y_max, cfg_.detect_roi_margin) <=
-                                  cfg_.roi_outside_overlap;
-                       }),
-        draw_list.end());
-    if (cfg_.max_display_hands > 0 &&
-        static_cast<int>(draw_list.size()) > cfg_.max_display_hands) {
-        const HandTrack* primary = pickPrimaryTrack(draw_list, meta.width, meta.height, cfg_);
-        draw_list.clear();
-        if (primary) {
-            draw_list.push_back(*primary);
-        }
-    }
-
+    const std::vector<HandTrack> draw_list = buildHandDrawList(meta, new_rknn);
     const HandTrack* primary = pickPrimaryTrack(draw_list, meta.width, meta.height, cfg_);
-
-    if (!new_rknn && primary && primary->rknn_missed > cfg_.rknn_show_limit) {
-        draw_list.clear();
-        primary = nullptr;
-    }
-
-    if (cfg_.debug_draw_pipeline) {
-        drawDetectPrepRegion(vis_frame, debug_prep_);
-        drawDetBoxes(vis_frame, debug_raw_high_, kRed, 2, "R");
-        drawDetBoxes(vis_frame, debug_roi_high_, kOrange, 2, "O");
-        drawDetBoxes(vis_frame, debug_sanity_high_, kGreen, 2, "G");
-        drawTrackBoxes(vis_frame, cached_tracks_, kBlue, 2);
-        cv::putText(vis_frame, "R=raw O=roi G=sanity B=track M=crop",
-                    cv::Point(12, vis_frame.rows - 44), cv::FONT_HERSHEY_SIMPLEX, 0.55, kYellow, 2);
-        std::ostringstream prep_hud;
-        prep_hud << "prep seq=" << debug_prep_seq_ << " off=" << debug_prep_.offset_x << ","
-                 << debug_prep_.offset_y << " map=" << debug_prep_.to_map_x << "x"
-                 << debug_prep_.to_map_y;
-        cv::putText(vis_frame, prep_hud.str(), cv::Point(12, vis_frame.rows - 24),
-                    cv::FONT_HERSHEY_SIMPLEX, 0.5, kMagenta, 1);
-    }
-
-    if (cfg_.draw_detection_boxes && new_rknn && !last_mapped_high_.empty()) {
-        drawDetBoxes(vis_frame, last_mapped_high_, kRed, 2, "det");
-    }
-
-    if (!cfg_.debug_draw_pipeline) {
-        for (const auto& t : draw_list) {
-            const auto& b = t.last.box;
-            const int thickness = (primary && primary->id == t.id) ? 3 : 2;
-            const cv::Scalar color = colorForQuality(t.quality);
-            cv::rectangle(vis_frame, cv::Point(static_cast<int>(b.x1), static_cast<int>(b.y1)),
-                          cv::Point(static_cast<int>(b.x2), static_cast<int>(b.y2)), color,
-                          thickness);
-
-            std::ostringstream label;
-            label.precision(2);
-            label << std::fixed << "hand " << t.last.score << " " << trackQualityName(t.quality)
-                  << " " << handZoneName(t.zone);
-            cv::putText(vis_frame, label.str(),
-                        cv::Point(static_cast<int>(b.x1), std::max(20, static_cast<int>(b.y1) - 6)),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.65, color, 2);
-        }
-    }
-
-    const auto fsm_out =
-        interaction_fsm_.update(cached_tracks_, frame.cols, frame.rows);
-    last_fsm_state_ = fsm_out.state;
-
-    const HandTrack* fsm_hand = nullptr;
-    for (const auto& t : cached_tracks_) {
-        if (t.id == fsm_out.active_track_id) {
-            fsm_hand = &t;
-            break;
-        }
-    }
-    if (!fsm_hand) {
-        fsm_hand = pickStableTrack(cached_tracks_, frame.cols, frame.rows, cfg_);
-    }
-
-    if (fsm_out.lifecycle == InteractionLifecycle::HandEnter) {
-        last_event_text_ = "hand_enter";
-    } else if (fsm_out.lifecycle == InteractionLifecycle::HandLeave) {
-        last_event_text_ = "hand_leave";
-        if (fsm_out.gesture.type != GestureType::None) {
-            const auto& b = fsm_hand ? fsm_hand->last.box : Rect2f{};
-            if (fsm_hand) {
-                cv::putText(vis_frame, gestureTypeName(fsm_out.gesture.type),
-                            cv::Point(static_cast<int>(b.x1), static_cast<int>(b.y2) + 20),
-                            cv::FONT_HERSHEY_SIMPLEX, 0.7, kGreen, 2);
-            }
-        }
-    }
-    emitFsmEvent(fsm_out, meta.timestamp_ms, fsm_hand, frame);
-
-    if (primary) {
-        if (primary->zone != last_hud_zone_) {
-            if (cfg_.log_quiet && !cfg_.post_log_verbose) {
-                if (primary->zone == HandZone::Inside) {
-                    std::cout << "[zone] enter id=" << primary->id << "\n";
-                } else if (last_hud_zone_ == HandZone::Inside) {
-                    std::cout << "[zone] leave id=" << primary->id << "\n";
-                }
-            } else if (primary->id != last_hud_track_id_ || primary->zone != last_hud_zone_) {
-                std::cout << "[zone] id=" << primary->id << " "
-                          << handZoneName(last_hud_zone_) << " -> "
-                          << handZoneName(primary->zone) << "\n";
-            }
-            last_hud_zone_ = primary->zone;
-            last_hud_track_id_ = primary->id;
-        }
-        std::ostringstream hud;
-        hud << "id=" << primary->id << " q=" << trackQualityName(primary->quality)
-            << " zone=" << handZoneName(primary->zone) << " ov=" << primary->roi_overlap
-            << " fsm=" << interactionFsmStateName(fsm_out.state)
-            << " dwell=" << fsm_out.inside_dwell_frames
-            << " miss=" << primary->missed_frames << " rknn_miss=" << primary->rknn_missed
-            << " trk=" << cached_tracks_.size() << " det=" << last_det_high_.size()
-            << " rknn=" << last_rknn_submit_tag_ << " mot=" << last_motion_score_
-            << " async#" << async_detector_.inferCount();
-        if (cfg_.show_window) {
-            cv::putText(vis_frame, hud.str(), cv::Point(12, 28), cv::FONT_HERSHEY_SIMPLEX, 0.65,
-                        kYellow, 2);
-        }
-        std::ostringstream s1;
-        s1 << "id=" << primary->id << " zone=" << handZoneName(primary->zone)
-           << " fsm=" << interactionFsmStateName(fsm_out.state)
-           << " dwell=" << fsm_out.inside_dwell_frames;
-        std::ostringstream s2;
-        s2 << "trk=" << cached_tracks_.size() << " det=" << last_det_high_.size()
-           << " mot=" << std::fixed << std::setprecision(3) << last_motion_score_;
-        stream_status_line1_ = s1.str();
-        stream_status_line2_ = s2.str();
-    } else {
-        std::ostringstream hud;
-        hud << "fsm=" << interactionFsmStateName(fsm_out.state)
-            << " trk=" << cached_tracks_.size() << " det=" << last_det_high_.size()
-            << " rknn=" << last_rknn_submit_tag_ << " mot=" << last_motion_score_
-            << " scan/" << cfg_.infer_stride_idle << " async#" << async_detector_.inferCount();
-        if (cfg_.show_window) {
-            cv::putText(vis_frame, hud.str(), cv::Point(12, 28), cv::FONT_HERSHEY_SIMPLEX, 0.65,
-                        kYellow, 2);
-        }
-        std::ostringstream s1;
-        s1 << "fsm=" << interactionFsmStateName(fsm_out.state)
-           << " trk=" << cached_tracks_.size() << " det=" << last_det_high_.size();
-        std::ostringstream s2;
-        s2 << "mot=" << std::fixed << std::setprecision(3) << last_motion_score_
-           << " rknn=" << last_rknn_submit_tag_;
-        stream_status_line1_ = s1.str();
-        stream_status_line2_ = s2.str();
-    }
+    drawHandVisualization(vis_frame, draw_list, primary, new_rknn);
+    const TrackInteractionUpdate fsm_out = processInteractionFsm(vis_frame, meta);
+    updateHandStreamHud(vis_frame, fsm_out, primary);
 
     finalizeStreamFrame(vis_frame);
     updateHttpStatus(&fsm_out);

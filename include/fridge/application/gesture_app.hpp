@@ -93,6 +93,15 @@ private:
     void runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, const SessionGate& sg);
     void submitItemDetectFrame(const cv::Mat& frame);
     void finalizeTimedScanWindows(const FrameMeta& meta);
+    SessionGate adjustSessionGate(SessionGate sg, const FrameMeta& meta, DoorState door);
+    void updatePreHandStreamStatus(DoorState door, const SessionGate& sg, int64_t timestamp_ms);
+    bool processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& meta);
+    std::vector<HandTrack> buildHandDrawList(const FrameMeta& meta, bool new_rknn) const;
+    void drawHandVisualization(cv::Mat& vis_frame, const std::vector<HandTrack>& draw_list,
+                               const HandTrack* primary, bool new_rknn);
+    TrackInteractionUpdate processInteractionFsm(cv::Mat& vis_frame, const FrameMeta& meta);
+    void updateHandStreamHud(cv::Mat& vis_frame, const TrackInteractionUpdate& fsm_out,
+                             const HandTrack* primary);
     void onInteractionRecord(const InteractionRecord& record);
     void drawItemDetections(cv::Mat& vis_frame) const;
     void pushHttpEvent(const FridgeEvent& e);
@@ -108,6 +117,7 @@ private:
     int last_post_raw_ = -1;
     int last_post_roi_ = -1;
     int last_post_sanity_ = -1;
+    int hand_zero_det_streak_ = 0;
     int64_t item_scan_ready_ms_ = 0;
     int item_infer_counter_ = 0;
     int64_t item_last_log_ms_ = 0;
