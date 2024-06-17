@@ -6,17 +6,8 @@
 namespace fridge {
 namespace {
 
-float boxIou(const Rect2f& a, const Rect2f& b) {
-    const float x1 = std::max(a.x1, b.x1);
-    const float y1 = std::max(a.y1, b.y1);
-    const float x2 = std::min(a.x2, b.x2);
-    const float y2 = std::min(a.y2, b.y2);
-    const float inter = std::max(0.f, x2 - x1) * std::max(0.f, y2 - y1);
-    const float area_a = std::max(0.f, a.x2 - a.x1) * std::max(0.f, a.y2 - a.y1);
-    const float area_b = std::max(0.f, b.x2 - b.x1) * std::max(0.f, b.y2 - b.y1);
-    const float uni = area_a + area_b - inter;
-    return uni > 0.f ? inter / uni : 0.f;
-}
+constexpr float kScoreEmaKeep = 0.85f;
+constexpr float kScoreEmaNew = 0.15f;
 
 void blendBox(Rect2f& dst, const Rect2f& src, float alpha) {
     alpha = std::max(0.f, std::min(1.f, alpha));
@@ -46,7 +37,7 @@ std::vector<ItemDetection> ItemTrackStabilizer::update(const std::vector<ItemDet
             if (raw_used[j]) {
                 continue;
             }
-            const float iou = boxIou(track.det.box, raw[j].box);
+            const float iou = rectIou(track.det.box, raw[j].box);
             if (iou >= iou_thresh && iou > best_iou) {
                 best_iou = iou;
                 best_j = static_cast<int>(j);
@@ -60,7 +51,8 @@ std::vector<ItemDetection> ItemTrackStabilizer::update(const std::vector<ItemDet
             if (m.class_name == track.det.class_name || m.score >= track.det.score) {
                 track.det.class_name = m.class_name;
             }
-            track.det.score = std::max(track.det.score * 0.85f + m.score * 0.15f, m.score);
+            track.det.score =
+                std::max(track.det.score * kScoreEmaKeep + m.score * kScoreEmaNew, m.score);
             ++track.hits;
             track.misses = 0;
         } else {

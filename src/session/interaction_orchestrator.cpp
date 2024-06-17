@@ -59,7 +59,7 @@ void InteractionOrchestrator::onHandEnter(int64_t timestamp_ms, const Rect2f& ha
 
 void InteractionOrchestrator::onHandLeave(int64_t timestamp_ms, const Rect2f& hand_box) {
     hand_held_.onHandLeave(hand_box);
-    const int delay = std::max(100, cfg_.session_item_after_delay_ms);
+    const int delay = std::max(kMinSnapshotDelayMs, cfg_.session_item_after_delay_ms);
     after_due_ms_ = timestamp_ms + delay;
     after_scheduled_ = true;
 }
@@ -88,7 +88,7 @@ void InteractionOrchestrator::markSnapshotSubmitted() {
     pending_snapshot_tag_ = SnapshotTag::None;
 }
 
-const char* InteractionOrchestrator::pendingSnapshotTag() const {
+std::optional<std::string_view> InteractionOrchestrator::pendingSnapshotTag() const {
     switch (pending_snapshot_tag_) {
         case SnapshotTag::Before:
             return "before";
@@ -97,7 +97,7 @@ const char* InteractionOrchestrator::pendingSnapshotTag() const {
         case SnapshotTag::AfterFinal:
             return "after_final";
         default:
-            return nullptr;
+            return std::nullopt;
     }
 }
 

@@ -90,7 +90,8 @@ private:
     void resetInteractionOnDoorClose();
     void runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMeta& meta);
     void runInteractionPipeline(const cv::Mat& frame, const FrameMeta& meta);
-    void runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, SessionGate& sg);
+    void runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, const SessionGate& sg);
+    void submitItemDetectFrame(const cv::Mat& frame);
     void finalizeTimedScanWindows(const FrameMeta& meta);
     void onInteractionRecord(const InteractionRecord& record);
     void drawItemDetections(cv::Mat& vis_frame) const;

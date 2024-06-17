@@ -80,6 +80,10 @@ struct SessionGate {
     int session_id = 0;
 };
 
+constexpr int kMinSnapshotDelayMs = 100;
+/** Extra grace after hand_leave before stopping item infer during open session. */
+constexpr int kHandInferGraceMs = 800;
+
 struct ItemDetection {
     std::string class_name;
     float score = 0.f;

@@ -229,7 +229,8 @@ bool SessionController::handItemInferActive(int64_t timestamp_ms) const {
     if (hand_leave_ms_ <= 0) {
         return false;
     }
-    const int tail_ms = std::max(100, cfg_.session_item_after_delay_ms) + 800;
+    const int tail_ms = std::max(kMinSnapshotDelayMs, cfg_.session_item_after_delay_ms) +
+                        kHandInferGraceMs;
     return timestamp_ms - hand_leave_ms_ <= tail_ms;
 }
 

@@ -72,7 +72,7 @@ bool DoorSensor::readClosedRaw() const {
     if (!line_) {
         return false;
     }
-    const int v = gpiod_line_get_value(static_cast<gpiod_line*>(line_));
+    const int v = gpiod_line_get_value(line_);
     if (v < 0) {
         return false;
     }
@@ -109,11 +109,11 @@ std::optional<DoorState> DoorSensor::poll(int64_t timestamp_ms) {
 
 void DoorSensor::release() {
     if (line_) {
-        gpiod_line_release(static_cast<gpiod_line*>(line_));
+        gpiod_line_release(line_);
         line_ = nullptr;
     }
     if (chip_) {
-        gpiod_chip_close(static_cast<gpiod_chip*>(chip_));
+        gpiod_chip_close(chip_);
         chip_ = nullptr;
     }
     active_ = false;

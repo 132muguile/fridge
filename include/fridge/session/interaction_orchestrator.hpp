@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fridge {
@@ -34,7 +35,7 @@ public:
 
     bool needsSnapshot() const { return pending_snapshot_tag_ != SnapshotTag::None; }
     void markSnapshotSubmitted();
-    const char* pendingSnapshotTag() const;
+    std::optional<std::string_view> pendingSnapshotTag() const;
     int pendingSnapshotSessionId() const { return session_id_; }
 
     void onSnapshotReady(const char* tag, int session_id, int64_t timestamp_ms,

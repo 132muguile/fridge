@@ -95,6 +95,9 @@ bool RknnModel::initContext() {
 bool RknnModel::queryTensors() {
     int ret = rknn_query(ctx_, RKNN_QUERY_IN_OUT_NUM, &io_num_, sizeof(io_num_));
     if (ret < 0 || io_num_.n_input < 1 || io_num_.n_output < 1) {
+        std::cerr << "[RknnModel] rknn_query IN_OUT_NUM failed ret=" << ret
+                  << " n_input=" << io_num_.n_input << " n_output=" << io_num_.n_output
+                  << std::endl;
         return false;
     }
 
@@ -105,6 +108,8 @@ bool RknnModel::queryTensors() {
         inputs_[i].index = i;
         ret = rknn_query(ctx_, RKNN_QUERY_INPUT_ATTR, &inputs_[i], sizeof(rknn_tensor_attr));
         if (ret < 0) {
+            std::cerr << "[RknnModel] rknn_query INPUT_ATTR index=" << i << " ret=" << ret
+                      << std::endl;
             return false;
         }
     }
@@ -114,6 +119,8 @@ bool RknnModel::queryTensors() {
         outputs_[i].index = i;
         ret = rknn_query(ctx_, RKNN_QUERY_OUTPUT_ATTR, &outputs_[i], sizeof(rknn_tensor_attr));
         if (ret < 0) {
+            std::cerr << "[RknnModel] rknn_query OUTPUT_ATTR index=" << i << " ret=" << ret
+                      << std::endl;
             return false;
         }
         const auto& o = outputs_[i];

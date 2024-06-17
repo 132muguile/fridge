@@ -1,0 +1,53 @@
+---
+description: fridge1 project context — RK3566 embedded vision, layered architecture, naming conventions
+alwaysApply: true
+---
+
+# fridge1 Project Rules
+
+## Platform & Stack
+
+- Target: Rockchip RK3566 (Linux), NPU via RKNN Runtime 2.x
+- C++17, CMake out-of-source build (`cmake -B build && cmake --build build`)
+- OpenCV 4.x for capture/processing; libgpiod for door sensor
+- Config: `config/default.json`; main binary: `build/fridge_gesture`
+
+## Layered Architecture (do not violate dependency direction)
+
+```
+core → runtime → vision → {perception, gesture, event, inventory, session} → application
+```
+
+- `fridge_core`: types, config
+- `fridge_runtime`: RKNN engine abstraction (`IInferEngine`, `RknnEngine`)
+- `fridge_vision`: YOLO decoders, hand/item detectors
+- Upper layers orchestrate; lower layers never include application headers
+
+## Naming (override generic cpp.mdc camelCase)
+
+- Namespace: `fridge`
+- Classes/structs: PascalCase (`HandDetector`, `SessionGate`)
+- Methods/functions: camelCase (`runOnce`, `loadConfig`)
+- Member variables: snake_case + trailing underscore (`cfg_`, `ready_`)
+- Files/directories: snake_case (`hand_detector.cpp`, `item_scan_scheduler.hpp`)
+- Config JSON keys: snake_case matching `AppConfig` fields
+
+## Code Style
+
+- Headers in `include/fridge/<layer>/`, sources in `src/<layer>/`
+- Prefer early return; avoid deep nesting
+- Use `std::optional` for nullable values, `std::unique_ptr` for ownership
+- Use `const` on read-only methods and parameters
+- Replace magic numbers with named `constexpr` or `AppConfig` fields
+- Shared geometry helpers live in `include/fridge/core/types.hpp` (`rectIou`)
+- Minimize scope: focused diffs, no unrelated refactors
+
+## Concurrency
+
+- Async detectors (`AsyncHandDetector`, `AsyncItemDetector`) use worker threads + mutex
+- Never block the main loop on RKNN inference
+- Use `stop()` + `join()` in destructors/shutdown
+
+## Commits
+
+Follow Conventional Commits: `feat(vision):`, `fix(session):`, `refactor(core):`, etc.

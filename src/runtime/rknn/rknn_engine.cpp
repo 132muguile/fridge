@@ -12,6 +12,8 @@
 namespace fridge {
 namespace {
 
+constexpr int kYoloLetterboxGray = 114;
+
 std::mutex& rknnDeviceMutex() {
     static std::mutex m;
     return m;
@@ -69,7 +71,7 @@ bool RknnEngine::run(const cv::Mat& bgr, InferOutput& output) {
         const int pad_y = (in.height - new_h) / 2;
 
         letterbox_buf_.create(in.height, in.width, CV_8UC3);
-        letterbox_buf_.setTo(cv::Scalar(114, 114, 114));
+        letterbox_buf_.setTo(cv::Scalar(kYoloLetterboxGray, kYoloLetterboxGray, kYoloLetterboxGray));
         cv::Mat resized;
         cv::resize(bgr, resized, cv::Size(new_w, new_h));
         resized.copyTo(letterbox_buf_(cv::Rect(pad_x, pad_y, new_w, new_h)));

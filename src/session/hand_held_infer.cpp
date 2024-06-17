@@ -22,18 +22,6 @@ bool centerInside(const Rect2f& inner, const Rect2f& outer) {
     return cx >= outer.x1 && cx <= outer.x2 && cy >= outer.y1 && cy <= outer.y2;
 }
 
-float boxIou(const Rect2f& a, const Rect2f& b) {
-    const float x1 = std::max(a.x1, b.x1);
-    const float y1 = std::max(a.y1, b.y1);
-    const float x2 = std::min(a.x2, b.x2);
-    const float y2 = std::min(a.y2, b.y2);
-    const float inter = std::max(0.f, x2 - x1) * std::max(0.f, y2 - y1);
-    const float area_a = std::max(0.f, a.x2 - a.x1) * std::max(0.f, a.y2 - a.y1);
-    const float area_b = std::max(0.f, b.x2 - b.x1) * std::max(0.f, b.y2 - b.y1);
-    const float uni = area_a + area_b - inter;
-    return uni > 0.f ? inter / uni : 0.f;
-}
-
 HandHeldEvidence votePhase(const std::vector<HandHeldFrameSample>& samples, int vote_min) {
     HandHeldEvidence out;
     if (samples.empty()) {
@@ -82,7 +70,7 @@ HandHeldFrameSample detectHandHeldOnFrame(const AppConfig& cfg, const Rect2f& ha
         if (it.score < min_score) {
             continue;
         }
-        if (!centerInside(it.box, expanded) && boxIou(it.box, expanded) < min_iou) {
+        if (!centerInside(it.box, expanded) && rectIou(it.box, expanded) < min_iou) {
             continue;
         }
         if (!out.holding || it.score > out.best_score) {

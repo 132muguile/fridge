@@ -523,9 +523,8 @@ void GestureApp::runInteractionPipeline(const cv::Mat& frame, const FrameMeta& m
             cfg_.item_timed_scan_enabled && cfg_.item_infer_during_hand_session &&
             session_.handItemInferActive(meta.timestamp_ms);
         if (legacy_snapshots || hand_snapshots) {
-            const char* snap_tag = interaction_.pendingSnapshotTag();
-            if (snap_tag) {
-                async_item_detector_.submitSnapshot(frame.clone(), snap_tag,
+            if (auto snap_tag = interaction_.pendingSnapshotTag()) {
+                async_item_detector_.submitSnapshot(frame.clone(), std::string(*snap_tag),
                                                     interaction_.pendingSnapshotSessionId());
                 interaction_.markSnapshotSubmitted();
             }
@@ -533,7 +532,20 @@ void GestureApp::runInteractionPipeline(const cv::Mat& frame, const FrameMeta& m
     }
 }
 
-void GestureApp::runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, SessionGate& sg) {
+void GestureApp::submitItemDetectFrame(const cv::Mat& frame) {
+    if (cfg_.item_tile_enabled) {
+        DetectFramePrep prep = makeFullFrameDetectPrep(frame.cols, frame.rows);
+        async_item_detector_.submitDetectFrame(frame.clone(), prep);
+        return;
+    }
+    DetectFramePrep prep = buildItemDetectFramePrep(frame, cfg_);
+    if (!prep.bgr.empty()) {
+        async_item_detector_.submitDetectFrame(prep.bgr.clone(), prep);
+    }
+}
+
+void GestureApp::runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta,
+                                  const SessionGate& sg) {
     if (!sg.allow_item_infer || frame.empty()) {
         return;
     }
@@ -559,15 +571,7 @@ void GestureApp::runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, S
                                     : std::max(1, cfg_.item_infer_stride);
     ++item_infer_counter_;
     if (item_infer_counter_ % stride == 0) {
-        if (cfg_.item_tile_enabled) {
-            DetectFramePrep prep = makeFullFrameDetectPrep(frame.cols, frame.rows);
-            async_item_detector_.submitDetectFrame(frame.clone(), prep);
-        } else {
-            DetectFramePrep prep = buildItemDetectFramePrep(frame, cfg_);
-            if (!prep.bgr.empty()) {
-                async_item_detector_.submitDetectFrame(prep.bgr.clone(), prep);
-            }
-        }
+        submitItemDetectFrame(frame);
     }
 }
 
@@ -665,15 +669,7 @@ void GestureApp::runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMe
     const int stride = std::max(1, cfg_.item_infer_stride);
     ++item_infer_counter_;
     if (item_infer_counter_ % stride == 0) {
-        if (cfg_.item_tile_enabled) {
-            DetectFramePrep prep = makeFullFrameDetectPrep(frame.cols, frame.rows);
-            async_item_detector_.submitDetectFrame(frame.clone(), prep);
-        } else {
-            DetectFramePrep prep = buildItemDetectFramePrep(frame, cfg_);
-            if (!prep.bgr.empty()) {
-                async_item_detector_.submitDetectFrame(prep.bgr.clone(), prep);
-            }
-        }
+        submitItemDetectFrame(frame);
     }
 
     const int log_gap = std::max(500, cfg_.item_log_interval_ms);

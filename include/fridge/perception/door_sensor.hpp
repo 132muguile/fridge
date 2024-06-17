@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <optional>
 
+struct gpiod_chip;
+struct gpiod_line;
+
 namespace fridge {
 
 /** GPIO door magnet reader (active-high input + pull-up: low = closed). */
@@ -30,8 +33,8 @@ private:
     void release();
 
     AppConfig cfg_;
-    void* chip_ = nullptr;
-    void* line_ = nullptr;
+    gpiod_chip* chip_ = nullptr;
+    gpiod_line* line_ = nullptr;
     bool active_ = false;
     DoorState state_ = DoorState::Unknown;
     bool pending_closed_ = false;
