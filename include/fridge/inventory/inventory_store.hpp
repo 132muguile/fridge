@@ -38,9 +38,12 @@ public:
     void addNeedsReview(const InteractionRecord& record);
     void addPendingAction(int session_id, int64_t timestamp_ms, const ConfirmedInfo& pending);
 
-    /** Conservative closed-door observation (not full inventory overwrite). */
+    /** Conservative closed-door observation confirmation-only (no deduction). */
     ClosedBaselineResult applyClosedObservation(const std::vector<ItemDetection>& scan,
                                                 int64_t timestamp_ms, bool session_had_hand);
+
+    /** Lightweight: only confirm pending actions from scan, no inventory mutations. */
+    void confirmPendingFromClosedScanOnly(const std::vector<ItemDetection>& scan);
 
     std::vector<InventoryItem> list() const;
     const std::vector<InteractionRecord>& pendingReview() const { return pending_review_; }

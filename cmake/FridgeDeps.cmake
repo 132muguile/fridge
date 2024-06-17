@@ -1,5 +1,6 @@
 # Third-party paths for RK3566 edge build
 set(FRIDGE_RKNN_ROOT "${CMAKE_SOURCE_DIR}/third_party/rknn" CACHE PATH "RKNN SDK")
+set(FRIDGE_RGA_ROOT "" CACHE PATH "librga SDK root (include + lib)")
 set(FRIDGE_OPENCV_ROOT "${CMAKE_SOURCE_DIR}/third_party/opencv" CACHE PATH "OpenCV SDK")
 
 if(NOT EXISTS "${FRIDGE_RKNN_ROOT}/include/rknn_api.h")
@@ -41,6 +42,36 @@ function(fridge_link_rknn target)
         BUILD_RPATH "${FRIDGE_RKNN_ROOT}/lib"
         INSTALL_RPATH "${FRIDGE_RKNN_ROOT}/lib"
     )
+endfunction()
+
+function(fridge_resolve_rga)
+    if(FRIDGE_RGA_ROOT AND EXISTS "${FRIDGE_RGA_ROOT}/include/im2d.h")
+        set(FRIDGE_RGA_INCLUDE "${FRIDGE_RGA_ROOT}/include" PARENT_SCOPE)
+        if(EXISTS "${FRIDGE_RGA_ROOT}/lib/librga.so")
+            set(FRIDGE_RGA_LIB "${FRIDGE_RGA_ROOT}/lib/librga.so" PARENT_SCOPE)
+        else()
+            set(FRIDGE_RGA_LIB "${FRIDGE_RGA_ROOT}/lib/librga.a" PARENT_SCOPE)
+        endif()
+        return()
+    endif()
+    if(EXISTS "/usr/include/rga/im2d.h")
+        set(FRIDGE_RGA_INCLUDE "/usr/include/rga" PARENT_SCOPE)
+        set(FRIDGE_RGA_LIB "rga" PARENT_SCOPE)
+        return()
+    endif()
+    set(_FRIDGE_RGA_FALLBACK "${CMAKE_SOURCE_DIR}/../my_rk_demo/third_party/rga")
+    if(EXISTS "${_FRIDGE_RGA_FALLBACK}/include/im2d.h")
+        set(FRIDGE_RGA_INCLUDE "${_FRIDGE_RGA_FALLBACK}/include" PARENT_SCOPE)
+        set(FRIDGE_RGA_LIB "${_FRIDGE_RGA_FALLBACK}/lib/librga.so" PARENT_SCOPE)
+        return()
+    endif()
+    message(FATAL_ERROR "librga not found; set FRIDGE_RGA_ROOT")
+endfunction()
+
+function(fridge_link_rga target)
+    fridge_resolve_rga()
+    target_include_directories(${target} PUBLIC ${FRIDGE_RGA_INCLUDE})
+    target_link_libraries(${target} PUBLIC ${FRIDGE_RGA_LIB})
 endfunction()
 
 function(fridge_link_opencv_runtime target)

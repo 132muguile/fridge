@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <iostream>
 
+#include "fridge/runtime/npu_executor.hpp"
 #include "fridge/runtime/rknn/rknn_engine.hpp"
 #include "fridge/vision/debug_image_save.hpp"
 #include "fridge/vision/rknn_layout_utils.hpp"
@@ -32,7 +33,7 @@ void maybeSaveSubmitFrame(const cv::Mat& bgr, const AppConfig& cfg, int infer_co
 HandDetector::HandDetector(const AppConfig& cfg) : cfg_(cfg) {}
 
 bool HandDetector::init() {
-    engine_ = createRknnEngine(cfg_.model_path, cfg_);
+    engine_ = createRknnEngine(cfg_.model_path, cfg_, NpuExecutor::Priority::Hand);
     ready_ = engine_ && engine_->init();
     if (ready_) {
         const auto shape = engine_->inputShape();
@@ -42,25 +43,59 @@ bool HandDetector::init() {
         std::cout << "[HandDetector] ready " << shape.width << "x" << shape.height
                   << " high>=" << cfg_.conf_threshold << " low>=" << cfg_.low_track_threshold
                   << " letterbox=" << (cfg_.rknn_letterbox ? "on" : "stretch")
+                  << " rga=" << (cfg_.rknn_rga_preprocess ? "on" : "off")
                   << " rgb=" << (cfg_.rknn_input_rgb ? "on" : "bgr-as-input")
                   << " decode_layout=" << (box_major ? "box-major" : "ch-major") << std::endl;
     }
     return ready_;
 }
 
-HandDetectResult HandDetector::detect(const cv::Mat& bgr) {
-    HandDetectResult result;
+bool HandDetector::runInfer(const cv::Mat& bgr, InferOutput& output) {
     if (!ready_ || bgr.empty()) {
-        return result;
+        return false;
     }
+    RknnPreprocessResult prep;
+    LetterboxMeta letterbox;
+    if (!preprocessFrame(bgr, prep, letterbox)) {
+        return false;
+    }
+    auto* eng = dynamic_cast<RknnEngine*>(engine_.get());
+    return eng && eng->runNpu(prep, letterbox, output);
+}
 
+bool HandDetector::preprocessFrame(const cv::Mat& bgr, RknnPreprocessResult& prep,
+                                   LetterboxMeta& letterbox) {
+    if (!ready_ || bgr.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
     ++infer_count_;
     maybeSaveSubmitFrame(bgr, cfg_, infer_count_);
+    auto* eng = dynamic_cast<RknnEngine*>(engine_.get());
+    return eng && eng->preprocess(bgr, prep, letterbox);
+}
 
-    InferOutput output;
-    if (!engine_->run(bgr, output)) {
+std::future<bool> HandDetector::runNpuAsync(const RknnPreprocessResult& prep,
+                                            const LetterboxMeta& letterbox, InferOutput& output) {
+    std::promise<bool> broken;
+    broken.set_value(false);
+    if (!ready_) {
+        return broken.get_future();
+    }
+    auto* eng = dynamic_cast<RknnEngine*>(engine_.get());
+    if (!eng) {
+        return broken.get_future();
+    }
+    return eng->runNpuAsync(prep, letterbox, output);
+}
+
+HandDetectResult HandDetector::decodeOutput(InferOutput output, int cols, int rows) {
+    HandDetectResult result;
+    if (!ready_) {
         return result;
     }
+
+    std::lock_guard<std::mutex> lock(mutex_);
 
     applyRknnOutputLayout(output, cfg_.rknn_output_layout, output.yolo.box_major_layout,
                           "HandDetector", RknnModelLayoutFallback::BoxMajor);
@@ -79,17 +114,17 @@ HandDetectResult HandDetector::detect(const cv::Mat& bgr) {
     if (cfg_.decode_debug_dump) {
         const int every = std::max(1, cfg_.decode_debug_interval);
         if (infer_count_ % every == 0) {
-            decoder_.dumpCandidates(output, bgr.cols, bgr.rows,
+            decoder_.dumpCandidates(output, cols, rows,
                                     std::max(1, cfg_.decode_debug_top_n));
         }
     }
 
     const float max_area = std::min(cfg_.yolo_max_area_ratio, cfg_.box_max_area_ratio);
-    const auto high_dets = decoder_.decode(output, bgr.cols, bgr.rows, cfg_.conf_threshold,
+    const auto high_dets = decoder_.decode(output, cols, rows, cfg_.conf_threshold,
                                            cfg_.nms_threshold, cfg_.yolo_min_box_px,
                                            cfg_.yolo_min_area_ratio, max_area,
                                            cfg_.rknn_bbox_format);
-    const auto low_dets = decoder_.decode(output, bgr.cols, bgr.rows, cfg_.low_track_threshold,
+    const auto low_dets = decoder_.decode(output, cols, rows, cfg_.low_track_threshold,
                                           cfg_.nms_threshold, cfg_.yolo_min_box_px,
                                           cfg_.yolo_min_area_ratio, max_area,
                                           cfg_.rknn_bbox_format);
@@ -148,6 +183,18 @@ HandDetectResult HandDetector::detect(const cv::Mat& bgr) {
     last_had_dets_ = !result.high.empty();
 
     return result;
+}
+
+HandDetectResult HandDetector::detect(const cv::Mat& bgr) {
+    HandDetectResult result;
+    if (!ready_ || bgr.empty()) {
+        return result;
+    }
+    InferOutput output;
+    if (!runInfer(bgr, output)) {
+        return result;
+    }
+    return decodeOutput(std::move(output), bgr.cols, bgr.rows);
 }
 
 }  // namespace fridge

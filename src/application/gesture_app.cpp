@@ -7,6 +7,10 @@
 #include "fridge/perception/video_source.hpp"
 #include "fridge/gesture/roi_geometry.hpp"
 #include "fridge/vision/detect_frame_prep.hpp"
+#include "fridge/runtime/npu_executor.hpp"
+#include "fridge/runtime/postprocess_executor.hpp"
+#include "fridge/runtime/preprocess_executor.hpp"
+#include "fridge/core/detect_quality.hpp"
 #include "fridge/vision/item_tile_infer.hpp"
 
 #include <algorithm>
@@ -128,31 +132,39 @@ void logRawDetections(const std::vector<HandDetection>& dets, int frame_w, int f
         const float cy_n =
             frame_h > 0 ? d.box.centerY() / static_cast<float>(frame_h) : 0.f;
         const float roi_ov =
-            boxOverlapFractionInRoi(d.box, frame_w, frame_h, cfg.roi_inner_x_min,
-                                    cfg.roi_inner_x_max, cfg.roi_inner_y_min, cfg.roi_inner_y_max,
-                                    cfg.detect_roi_margin);
+            detectRoiOverlap(d.box, frame_w, frame_h, cfg);
         const bool pass_roi = !cfg.detect_roi_filter || roi_ov >= cfg.detect_roi_overlap_min;
         std::cout << "[raw] #" << i << " score=" << d.score << " xy=(" << d.box.x1 << ","
                   << d.box.y1 << "," << d.box.x2 << "," << d.box.y2 << ") cx_n=" << cx_n
                   << " cy_n=" << cy_n << " roi_ov=" << roi_ov << " pass_roi=" << (pass_roi ? 1 : 0)
                   << " roi=["
-                  << cfg.roi_inner_x_min << "-" << cfg.roi_inner_x_max << ","
-                  << cfg.roi_inner_y_min << "-" << cfg.roi_inner_y_max << "]\n";
+                  << cfg.detect_roi_x_min << "-" << cfg.detect_roi_x_max << ","
+                  << cfg.detect_roi_y_min << "-" << cfg.detect_roi_y_max << "]\n";
     }
+}
+
+void drawNormRoi(cv::Mat& img, float x0, float x1, float y0, float y1, const cv::Scalar& color,
+                 int thick) {
+    const int w = img.cols;
+    const int h = img.rows;
+    cv::rectangle(img, cv::Point(static_cast<int>(x0 * w), static_cast<int>(y0 * h)),
+                  cv::Point(static_cast<int>(x1 * w), static_cast<int>(y1 * h)), color, thick);
 }
 
 void drawInteractionRoi(cv::Mat& img, const AppConfig& cfg) {
     if (img.empty()) {
         return;
     }
-    const int w = img.cols;
-    const int h = img.rows;
-    cv::rectangle(img,
-                  cv::Point(static_cast<int>(cfg.roi_inner_x_min * w),
-                            static_cast<int>(cfg.roi_inner_y_min * h)),
-                  cv::Point(static_cast<int>(cfg.roi_inner_x_max * w),
-                            static_cast<int>(cfg.roi_inner_y_max * h)),
-                  kCyan, 2);
+    drawNormRoi(img, cfg.detect_roi_x_min, cfg.detect_roi_x_max, cfg.detect_roi_y_min,
+                cfg.detect_roi_y_max, kCyan, 2);
+    drawNormRoi(img, cfg.entry_boundary_x_min, cfg.entry_boundary_x_max, cfg.entry_boundary_y_min,
+                cfg.entry_boundary_y_max, kOrange, 2);
+    drawNormRoi(img, cfg.inside_roi_x_min, cfg.inside_roi_x_max, cfg.inside_roi_y_min,
+                cfg.inside_roi_y_max, kGreen, 2);
+    drawNormRoi(img, cfg.item_roi_x_min, cfg.item_roi_x_max, cfg.item_roi_y_min, cfg.item_roi_y_max,
+                kBlue, 2);
+    drawNormRoi(img, cfg.inventory_roi_x_min, cfg.inventory_roi_x_max, cfg.inventory_roi_y_min,
+                cfg.inventory_roi_y_max, kMagenta, 2);
 }
 
 cv::Mat resizeForStream(const cv::Mat& frame, int stream_width) {
@@ -227,9 +239,7 @@ const HandTrack* pickPrimaryTrack(const std::vector<HandTrack>& tracks, int fram
     const HandTrack* best = nullptr;
     float best_roi_ov = -1.f;
     for (const auto& t : tracks) {
-        const float roi_ov = boxOverlapFractionInRoi(t.last.box, frame_w, frame_h, cfg.roi_inner_x_min,
-                                                     cfg.roi_inner_x_max, cfg.roi_inner_y_min,
-                                                     cfg.roi_inner_y_max, cfg.detect_roi_margin);
+        const float roi_ov = detectRoiOverlap(t.last.box, frame_w, frame_h, cfg);
         if (cfg.track_require_roi && roi_ov < cfg.detect_roi_overlap_min) {
             continue;
         }
@@ -261,15 +271,18 @@ const HandTrack* pickPrimaryTrack(const std::vector<HandTrack>& tracks, int fram
 GestureApp::GestureApp(AppConfig cfg)
     : cfg_(cfg),
       tracker_(cfg.track_max_missed_frames, cfg.track_iou_thresh, cfg.track_center_match_thresh,
-               cfg.roi_inner_x_min, cfg.roi_inner_x_max, cfg.roi_inner_y_min, cfg.roi_inner_y_max,
-               cfg.detect_roi_margin, cfg.detect_roi_overlap_min, cfg.track_require_roi,
+               cfg.detect_roi_x_min, cfg.detect_roi_x_max, cfg.detect_roi_y_min, cfg.detect_roi_y_max,
+               cfg.entry_boundary_x_min, cfg.entry_boundary_x_max, cfg.entry_boundary_y_min,
+               cfg.entry_boundary_y_max, cfg.inside_roi_x_min, cfg.inside_roi_x_max,
+               cfg.inside_roi_y_min, cfg.inside_roi_y_max, cfg.detect_roi_margin,
+               cfg.detect_roi_overlap_min, cfg.track_require_roi,
                cfg.roi_inside_overlap, cfg.roi_outside_overlap, cfg.fsm_enter_inside_frames,
                cfg.fsm_exit_outside_frames, cfg.track_smooth_alpha, cfg.track_hold_frames,
                cfg.track_min_display_frames, cfg.visual_tracker, cfg.visual_fail_limit,
                cfg.rknn_state_limit, cfg.rknn_show_limit, cfg.rknn_lost_limit,
                cfg.track_low_max_area_growth, cfg.track_display_max_width_ratio,
                cfg.track_display_max_height_ratio, cfg.track_debug_log,
-               cfg.track_spawn_min_score, cfg.track_kalman_assoc),
+               cfg.track_spawn_min_score, cfg.track_rknn_snap_iou, cfg.track_kalman_assoc),
       recognizer_(cfg_),
       interaction_fsm_(cfg_, recognizer_),
       gate_(cfg_),
@@ -278,6 +291,9 @@ GestureApp::GestureApp(AppConfig cfg)
       inventory_(cfg_),
       interaction_(cfg_, inventory_),
       item_scan_scheduler_(cfg_) {
+    if (!cfg_.detect_quality_preset.empty()) {
+        applyDetectQualityPreset(cfg_, cfg_.detect_quality_preset);
+    }
     effective_infer_stride_ = std::max(1, cfg_.infer_stride_active);
 }
 
@@ -347,7 +363,45 @@ bool GestureApp::init() {
               << (cfg_.hand_held_infer_enabled ? "on" : "off") << "\n";
     std::cout << "[GestureApp] session bootstrap="
               << (cfg_.session_bootstrap_enabled ? "on" : "off") << " phase=boot_idle\n";
+    std::cout << "[GestureApp] detect_quality=" << cfg_.detect_quality_preset
+              << " hand_max_w=" << cfg_.detect_max_width
+              << " item_max_w=" << cfg_.item_detect_max_width << "\n";
     return true;
+}
+
+void GestureApp::applyQualityPreset(const std::string& preset_id) {
+    if (!applyDetectQualityPreset(cfg_, preset_id)) {
+        std::cerr << "[GestureApp] unknown detect quality preset: " << preset_id << "\n";
+        return;
+    }
+    async_detector_.clearPending();
+    async_item_detector_.clearPending();
+    tracker_.clearAll();
+    cached_tracks_.clear();
+    last_det_high_.clear();
+    last_mapped_high_.clear();
+    last_det_prep_ = {};
+    item_stabilizer_.reset();
+    last_item_detections_.clear();
+    submit_counter_ = 0;
+    item_infer_counter_ = 0;
+    hand_zero_det_streak_ = 0;
+    const DetectQualityPresetDef* p = findDetectQualityPreset(preset_id);
+    std::cout << "[GestureApp] detect_quality -> " << preset_id;
+    if (p) {
+        std::cout << " (" << p->label << " hand=" << p->detect_max_width
+                  << " item=" << p->item_detect_max_width << ")";
+    }
+    std::cout << "\n";
+}
+
+void GestureApp::pollHttpCommands() {
+    if (!use_http_stream_) {
+        return;
+    }
+    if (auto preset = http_stream_.consumePendingQualityPreset()) {
+        applyQualityPreset(*preset);
+    }
 }
 
 void GestureApp::pushStream(const cv::Mat& frame) {
@@ -561,15 +615,30 @@ void GestureApp::runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta,
         mapItemDetectionsToFullFrame(items, item_prep, frame.cols, frame.rows);
         last_item_detections_ = item_stabilizer_.update(items, cfg_);
         if (cfg_.item_timed_scan_enabled && item_scan_scheduler_.scanning()) {
-            item_scan_scheduler_.updateRunningSnapshot(last_item_detections_);
+            item_scan_scheduler_.updateRunningSnapshot(
+                filterItemsInInventoryRoi(last_item_detections_, frame.cols, frame.rows, cfg_));
         }
         session_.setLastItemDetections(last_item_detections_);
     }
 
+    if (cfg_.item_defer_during_hand_inside && handInferBoostActive()) {
+        return;
+    }
+
     const bool hand_session =
         cfg_.item_infer_during_hand_session && session_.handItemInferActive(meta.timestamp_ms);
-    const int stride = hand_session ? std::max(1, cfg_.item_hand_infer_stride)
-                                    : std::max(1, cfg_.item_infer_stride);
+    int stride = std::max(1, cfg_.item_infer_stride);
+    if (hand_session) {
+        if (cfg_.item_cascade_infer_enabled &&
+            last_fsm_state_ == InteractionFsmState::HandInsideTracking &&
+            interaction_.sessionNearHandStreak() >= cfg_.item_cascade_near_hand_streak_min) {
+            stride = std::max(1, cfg_.item_cascade_active_stride);
+        } else if (cfg_.item_cascade_infer_enabled) {
+            stride = std::max(1, cfg_.item_cascade_idle_stride);
+        } else {
+            stride = std::max(1, cfg_.item_hand_infer_stride);
+        }
+    }
     ++item_infer_counter_;
     if (item_infer_counter_ % stride == 0) {
         submitItemDetectFrame(frame);
@@ -589,33 +658,50 @@ void GestureApp::finalizeTimedScanWindows(const FrameMeta& meta) {
         if (use_http_stream_) {
             http_stream_.pushEventJson(line);
         }
-        if (cfg_.inventory_reconcile_on_closed_scan) {
-        const ClosedBaselineResult closed = inventory_.applyClosedObservation(
-            base, meta.timestamp_ms, session_.handSeenThisSession());
-        for (const auto& c : closed.confirmed_from_pending) {
-            std::cout << "[event] " << fridgeEventTypeName(c.type) << ":" << c.class_name
-                      << " (closed_scan)\n";
-            last_event_text_ = std::string(fridgeEventTypeName(c.type)) + ":" + c.class_name;
-            if (use_http_stream_) {
-                InteractionRecord ir;
-                ir.session_id = session_.sessionId();
-                ir.timestamp_ms = meta.timestamp_ms;
-                ir.confirmed = c;
-                http_stream_.pushEventJson(interactionRecordToJsonl(ir));
+
+        const bool empty_scan = base.empty() || base.size() < 2;
+        float avg_conf = 0.f;
+        int low_conf_cnt = 0;
+        for (const auto& d : base) {
+            avg_conf += d.score;
+            if (d.score < 0.35f) low_conf_cnt++;
+        }
+        if (!empty_scan && base.size() > 0) avg_conf /= static_cast<float>(base.size());
+        const bool low_quality = empty_scan || avg_conf < 0.38f ||
+                                 low_conf_cnt >= static_cast<int>(base.size()) / 2;
+
+        if (cfg_.inventory_reconcile_on_closed_scan && !low_quality) {
+            const ClosedBaselineResult closed = inventory_.applyClosedObservation(
+                base, meta.timestamp_ms, session_.handSeenThisSession());
+            for (const auto& c : closed.confirmed_from_pending) {
+                std::cout << "[event] " << fridgeEventTypeName(c.type) << ":" << c.class_name
+                          << " (closed_scan)\n";
+                last_event_text_ = std::string(fridgeEventTypeName(c.type)) + ":" + c.class_name;
+                if (use_http_stream_) {
+                    InteractionRecord ir;
+                    ir.session_id = session_.sessionId();
+                    ir.timestamp_ms = meta.timestamp_ms;
+                    ir.confirmed = c;
+                    http_stream_.pushEventJson(interactionRecordToJsonl(ir));
+                }
             }
-        }
-        if (!closed.observation_deltas.empty() || !closed.confirmed_from_pending.empty()) {
-            std::cout << "[inventory] closed_observation deltas="
-                      << closed.observation_deltas.size() << " confirmed_pending="
-                      << closed.confirmed_from_pending.size()
-                      << " hand_session=" << (closed.session_had_hand ? "yes" : "no")
-                      << " pending_left=" << closed.pending_remaining << "\n";
-        }
-        if (!closed.confirmed_from_pending.empty()) {
-            // last_event_text_ already set from confirmation
-        } else if (closed.pending_remaining > 0) {
-            last_event_text_ = "await_closed_confirm";
-        }
+            if (!closed.observation_deltas.empty() || !closed.confirmed_from_pending.empty()) {
+                std::cout << "[inventory] closed_observation deltas="
+                          << closed.observation_deltas.size() << " confirmed_pending="
+                          << closed.confirmed_from_pending.size()
+                          << " hand_session=" << (closed.session_had_hand ? "yes" : "no")
+                          << " pending_left=" << closed.pending_remaining << "\n";
+            }
+            if (!closed.confirmed_from_pending.empty()) {
+                // last_event_text_ already set from confirmation
+            } else if (closed.pending_remaining > 0) {
+                last_event_text_ = "await_closed_confirm";
+            }
+        } else if (cfg_.inventory_reconcile_on_closed_scan && low_quality) {
+            std::cout << "[inventory] closed_scan skipped (quality gate) empty="
+                      << (empty_scan ? 1 : 0) << " size=" << base.size()
+                      << " avg_conf=" << avg_conf << " low_conf=" << low_conf_cnt << "\n";
+            inventory_.confirmPendingFromClosedScanOnly(base);
         }
     }
     if (item_scan_scheduler_.consumeOpenSnapshotReady()) {
@@ -758,18 +844,26 @@ void GestureApp::updateHttpStatus(const TrackInteractionUpdate* fsm_out) {
     st.inventory_json = inventory_.itemsJson();
     st.pending_review = inventory_.pendingActionCount() +
                         static_cast<int>(inventory_.pendingReview().size());
+    st.detect_quality_preset = cfg_.detect_quality_preset;
+    st.detect_max_width = cfg_.detect_max_width;
+    st.item_detect_max_width = cfg_.item_detect_max_width;
     http_stream_.setWebStatus(st);
 }
 
-void GestureApp::feedHandHeldSession(const FrameMeta& meta, const HandTrack* primary) {
+void GestureApp::feedHandHeldSession(const FrameMeta& meta,
+                                     const TrackInteractionUpdate& fsm_out) {
     if (!cfg_.hand_held_infer_enabled || !cfg_.item_detector_enabled) {
         return;
     }
     if (!session_.handItemInferActive(meta.timestamp_ms)) {
         return;
     }
-    interaction_.onHandHeldFrame(meta.timestamp_ms, handBoxFromTrack(primary),
-                                 last_item_detections_, meta.width, meta.height);
+    if (!fsm_out.has_fsm_hand_box) {
+        return;
+    }
+    interaction_.onHandHeldFrame(meta.timestamp_ms, fsm_out.fsm_hand_box,
+                                 fsm_out.active_track_id, last_item_detections_,
+                                 meta.width, meta.height);
 }
 
 void GestureApp::finalizeStreamFrame(cv::Mat& vis_frame) {
@@ -794,11 +888,13 @@ void GestureApp::finalizeStreamFrame(cv::Mat& vis_frame) {
 void GestureApp::emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t timestamp_ms,
                               const HandTrack* hand, const cv::Mat& frame) {
     const bool events_only = cfg_.log_quiet && !cfg_.post_log_verbose;
-    const Rect2f hand_box = handBoxFromTrack(hand);
+    const Rect2f hand_box =
+        fsm_out.has_fsm_hand_box ? fsm_out.fsm_hand_box : handBoxFromTrack(hand);
+    const int fsm_track_id = fsm_out.active_track_id;
 
     if (fsm_out.lifecycle == InteractionLifecycle::HandEnter) {
         session_.onHandEnter(timestamp_ms);
-        interaction_.onHandEnter(timestamp_ms, hand_box);
+        interaction_.onHandEnter(timestamp_ms, hand_box, fsm_track_id);
         if (events_only) {
             std::cout << "[event] hand_enter id=" << fsm_out.active_track_id << "\n";
         }
@@ -817,7 +913,7 @@ void GestureApp::emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t tim
 
     if (fsm_out.lifecycle == InteractionLifecycle::HandLeave) {
         session_.onHandLeave(timestamp_ms);
-        interaction_.onHandLeave(timestamp_ms, hand_box);
+        interaction_.onHandLeave(timestamp_ms, hand_box, fsm_track_id);
         if (events_only) {
             std::cout << "[event] hand_leave id=" << fsm_out.active_track_id
                       << " dwell=" << fsm_out.inside_dwell_frames << "\n";
@@ -863,6 +959,31 @@ float GestureApp::roiMotionScore(const cv::Mat& frame) {
            static_cast<float>(motion_state_.motion_mask.total());
 }
 
+bool GestureApp::handInferBoostActive() const {
+    switch (last_fsm_state_) {
+        case InteractionFsmState::HandInsideTracking:
+        case InteractionFsmState::HandApproach:
+        case InteractionFsmState::HandLeaving:
+            return true;
+        default:
+            break;
+    }
+    const int miss_limit = std::max(1, cfg_.rknn_state_limit);
+    for (const auto& t : cached_tracks_) {
+        if (t.zone == HandZone::Inside && t.missed_frames <= miss_limit) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void GestureApp::submitHandDetectFrame(const cv::Mat& frame) {
+    DetectFramePrep prep = buildDetectFramePrep(frame, cfg_);
+    if (!prep.bgr.empty()) {
+        async_detector_.submitDetectFrame(prep.bgr.clone(), prep);
+    }
+}
+
 bool GestureApp::shouldSubmitInfer(const cv::Mat& frame) {
     last_motion_score_ = roiMotionScore(frame);
     const bool has_track = tracker_.hasLiveTrack();
@@ -872,8 +993,18 @@ bool GestureApp::shouldSubmitInfer(const cv::Mat& frame) {
     const int idle_stride = std::max(1, cfg_.infer_stride_idle);
     const int active_stride = std::max(1, cfg_.infer_stride_active);
     const int track_stride = std::max(1, cfg_.infer_stride_track);
+    const int inside_stride = std::max(1, cfg_.infer_stride_inside);
 
     const int frame_id = submit_counter_++;
+    if (handInferBoostActive()) {
+        const bool run = (frame_id % inside_stride == 0);
+        if (run) {
+            last_rknn_submit_tag_ = "hand";
+            effective_infer_stride_ = inside_stride;
+        }
+        return run;
+    }
+
     const bool force_scan = !has_track && (frame_id % idle_stride == 0);
     const bool motion_run = motion_wake && (frame_id % active_stride == 0);
     const bool track_recheck = has_track && (frame_id % track_stride == 0);
@@ -1002,7 +1133,11 @@ bool GestureApp::processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& m
 
     AppConfig filter_cfg = cfg_;
     const RoiMotionState* motion_ptr = nullptr;
-    if (last_motion_score_ < cfg_.motion_wakeup_threshold) {
+    // Static hands fail motion overlap; only gate idle discovery, not active interaction.
+    const bool motion_gate =
+        last_motion_score_ < cfg_.motion_wakeup_threshold && !handInferBoostActive() &&
+        !tracker_.hasLiveTrack();
+    if (motion_gate) {
         filter_cfg.box_motion_overlap_min = 0.06f;
         motion_ptr = &motion_state_;
     }
@@ -1025,9 +1160,7 @@ bool GestureApp::processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& m
                           << det_prep.offset_y << ")\n";
                 for (size_t i = 0; i < det.high.size(); ++i) {
                     const auto& b = det.high[i].box;
-                    const float roi_ov = boxOverlapFractionInRoi(
-                        b, frame.cols, frame.rows, cfg_.roi_inner_x_min, cfg_.roi_inner_x_max,
-                        cfg_.roi_inner_y_min, cfg_.roi_inner_y_max, cfg_.detect_roi_margin);
+                    const float roi_ov = detectRoiOverlap(b, frame.cols, frame.rows, cfg_);
                     std::cout << "[post] det" << i << " score=" << det.high[i].score << " xyxy=("
                               << b.x1 << "," << b.y1 << "," << b.x2 << "," << b.y2
                               << ") roi_ov=" << roi_ov << "\n";
@@ -1042,6 +1175,7 @@ bool GestureApp::processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& m
     last_post_roi_ = after_roi_high;
     last_post_sanity_ = after_sanity_high;
     last_det_high_ = det.high;
+    last_det_prep_ = det_prep;
     cached_tracks_ = tracker_.update(frame, det.high, det.low, meta.width, meta.height, true);
 
     if (!cfg_.log_quiet || cfg_.post_log_verbose) {
@@ -1077,15 +1211,10 @@ std::vector<HandTrack> GestureApp::buildHandDrawList(const FrameMeta& meta,
         std::remove_if(draw_list.begin(), draw_list.end(),
                        [&](const HandTrack& t) {
                            const Rect2f b = t.has_smoothed_box ? t.smoothed_box : t.last.box;
-                           if (!handCenterInRoi(b, meta.width, meta.height, cfg_.roi_inner_x_min,
-                                                cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
-                                                cfg_.roi_inner_y_max, cfg_.detect_roi_margin)) {
+                           if (!handCenterInDetectRoi(b, meta.width, meta.height, cfg_)) {
                                return true;
                            }
-                           return boxOverlapFractionInRoi(
-                                      b, meta.width, meta.height, cfg_.roi_inner_x_min,
-                                      cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
-                                      cfg_.roi_inner_y_max, cfg_.detect_roi_margin) <=
+                           return detectRoiOverlap(b, meta.width, meta.height, cfg_) <=
                                   cfg_.roi_outside_overlap;
                        }),
         draw_list.end());
@@ -1122,6 +1251,9 @@ std::vector<HandTrack> GestureApp::buildHandDrawList(const FrameMeta& meta,
 void GestureApp::drawHandVisualization(cv::Mat& vis_frame,
                                        const std::vector<HandTrack>& draw_list,
                                        const HandTrack* primary, bool new_rknn) {
+    if (cfg_.draw_detection_boxes && last_det_prep_.map_w > 0) {
+        drawDetectPrepRegion(vis_frame, last_det_prep_);
+    }
     if (cfg_.debug_draw_pipeline) {
         drawDetectPrepRegion(vis_frame, debug_prep_);
         drawDetBoxes(vis_frame, debug_raw_high_, kRed, 2, "R");
@@ -1161,8 +1293,19 @@ void GestureApp::drawHandVisualization(cv::Mat& vis_frame,
 
 TrackInteractionUpdate GestureApp::processInteractionFsm(cv::Mat& vis_frame,
                                                          const FrameMeta& meta) {
-    const auto fsm_out =
-        interaction_fsm_.update(cached_tracks_, vis_frame.cols, vis_frame.rows);
+    HandFsmMotionContext motion_ctx;
+    motion_ctx.roi_motion_score = last_motion_score_;
+    const HandTrack* motion_track = resolveInteractionHand(
+        cached_tracks_, vis_frame.cols, vis_frame.rows, interaction_fsm_.activeTrackId(), nullptr,
+        cfg_);
+    if (motion_track) {
+        const Rect2f box =
+            motion_track->has_smoothed_box ? motion_track->smoothed_box : motion_track->last.box;
+        motion_ctx.active_box_motion =
+            boxMotionOverlap(box, vis_frame.cols, vis_frame.rows, motion_state_);
+    }
+    const auto fsm_out = interaction_fsm_.update(cached_tracks_, vis_frame.cols, vis_frame.rows,
+                                                 motion_ctx);
     last_fsm_state_ = fsm_out.state;
 
     const HandTrack* fsm_hand = nullptr;
@@ -1252,6 +1395,8 @@ void GestureApp::updateHandStreamHud(cv::Mat& vis_frame, const TrackInteractionU
 }
 
 bool GestureApp::runOnce(cv::Mat& vis_frame) {
+    pollHttpCommands();
+
     cv::Mat frame;
     FrameMeta meta;
     if (!source_->grab(frame, meta)) {
@@ -1270,6 +1415,25 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     SessionGate sg = adjustSessionGate(session_.gate(), meta, door);
 
     runInteractionPipeline(frame, meta);
+
+    if (!sg.allow_hand_infer) {
+        if (cfg_.item_timed_scan_enabled) {
+            runTimedItemScan(frame, meta, sg);
+        } else if (cfg_.item_continuous_scan_enabled) {
+            runItemDetectionWhileClosed(frame, meta);
+        }
+        drawItemDetections(vis_frame);
+        updatePreHandStreamStatus(door, sg, meta.timestamp_ms);
+        finalizeStreamFrame(vis_frame);
+        updateHttpStatus(nullptr);
+        pushStream(vis_frame);
+        return true;
+    }
+
+    if (cfg_.infer_enabled && shouldSubmitInfer(frame)) {
+        submitHandDetectFrame(frame);
+    }
+
     if (cfg_.item_timed_scan_enabled) {
         runTimedItemScan(frame, meta, sg);
     } else if (cfg_.item_continuous_scan_enabled) {
@@ -1279,25 +1443,11 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     drawItemDetections(vis_frame);
     updatePreHandStreamStatus(door, sg, meta.timestamp_ms);
 
-    if (!sg.allow_hand_infer) {
-        finalizeStreamFrame(vis_frame);
-        updateHttpStatus(nullptr);
-        pushStream(vis_frame);
-        return true;
-    }
-
     if (!cfg_.infer_enabled) {
         finalizeStreamFrame(vis_frame);
         updateHttpStatus(nullptr);
         pushStream(vis_frame);
         return true;
-    }
-
-    if (shouldSubmitInfer(frame)) {
-        DetectFramePrep prep = buildDetectFramePrep(frame, cfg_);
-        if (!prep.bgr.empty()) {
-            async_detector_.submitDetectFrame(prep.bgr.clone(), prep);
-        }
     }
 
     const bool new_rknn = processAsyncHandDetect(frame, meta);
@@ -1315,7 +1465,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     const HandTrack* primary = pickPrimaryTrack(draw_list, meta.width, meta.height, cfg_);
     drawHandVisualization(vis_frame, draw_list, primary, new_rknn);
     const TrackInteractionUpdate fsm_out = processInteractionFsm(vis_frame, meta);
-    feedHandHeldSession(meta, primary);
+    feedHandHeldSession(meta, fsm_out);
     updateHandStreamHud(vis_frame, fsm_out, primary);
 
     finalizeStreamFrame(vis_frame);
@@ -1327,6 +1477,9 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
 void GestureApp::shutdown() {
     async_detector_.stop();
     async_item_detector_.stop();
+    PostprocessExecutor::instance().stop();
+    NpuExecutor::instance().stop();
+    PreprocessExecutor::instance().stop();
     http_stream_.stop();
     udp_stream_.close();
     if (source_) {

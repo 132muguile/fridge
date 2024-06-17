@@ -30,6 +30,11 @@ struct ConfirmedInfo {
 struct InteractionRecord {
     int session_id = 0;
     int64_t timestamp_ms = 0;
+    int active_hand_id = -1;
+    float fusion_put_score = 0.f;
+    float fusion_take_score = 0.f;
+    std::vector<HandHeldFrameSample> hand_held_enter_samples;
+    std::vector<HandHeldFrameSample> hand_held_leave_samples;
     std::optional<CandidateInfo> candidate;
     std::vector<ItemDetection> before_items;
     std::vector<ItemDetection> after_items;

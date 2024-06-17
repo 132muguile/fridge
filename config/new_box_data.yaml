@@ -1,0 +1,4 @@
+# Labels for models/new_box_best_rk3566.rknn (fridge_master_1 v6)
+# RKNN output [1, 9, 8400] => 5 classes; index order must match training data.yaml
+nc: 5
+names: ['drinks', 'fruit', 'meat', 'packaged_food', 'vegetable']

@@ -23,14 +23,16 @@ public:
     explicit HandHeldSampler(const AppConfig& cfg);
 
     void reset();
-    void onHandEnter(const Rect2f& hand_box);
-    void onHandLeave(const Rect2f& hand_box);
+    void onHandEnter(const Rect2f& hand_box, int hand_track_id);
+    void onHandLeave(const Rect2f& hand_box, int hand_track_id);
     void pushFrame(const Rect2f& hand_box, const std::vector<ItemDetection>& items);
     void tick(int64_t timestamp_ms);
 
     bool ready() const;
     HandHeldEvidence evidence() const { return evidence_; }
     HandHeldSamplingPhase phase() const { return phase_; }
+    const std::vector<HandHeldFrameSample>& enterSamples() const { return enter_samples_; }
+    const std::vector<HandHeldFrameSample>& leaveSamples() const { return leave_samples_; }
 
 private:
     void pushEnterSample(const Rect2f& hand_box, const std::vector<ItemDetection>& items);
@@ -49,6 +51,8 @@ private:
     std::vector<HandHeldFrameSample> enter_samples_;
     std::vector<HandHeldFrameSample> leave_samples_;
     HandHeldEvidence evidence_;
+    HandHeldMotionState motion_state_;
+    int hand_track_id_ = -1;
 };
 
 }  // namespace fridge

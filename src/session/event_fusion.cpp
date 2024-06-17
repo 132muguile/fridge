@@ -5,9 +5,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 
 namespace fridge {
 namespace {
+
+constexpr float kConfirmThreshold = 0.85f;
+constexpr float kPendingThreshold = 0.55f;
+constexpr float kConflictPenaltyHigh = 0.30f;
 
 bool hasAdded(const std::vector<ItemCountDelta>& deltas) {
     return std::any_of(deltas.begin(), deltas.end(),
@@ -23,226 +28,229 @@ bool isFlat(const std::vector<ItemCountDelta>& deltas) {
     return !hasAdded(deltas) && !hasRemoved(deltas);
 }
 
-const ItemCountDelta* primaryAdded(const std::vector<ItemCountDelta>& deltas) {
+const ItemCountDelta* primaryDelta(const std::vector<ItemCountDelta>& deltas, bool added) {
     const ItemCountDelta* best = nullptr;
     for (const auto& d : deltas) {
-        if (d.delta <= 0) {
-            continue;
-        }
-        if (!best || d.delta > best->delta) {
-            best = &d;
-        }
+        if (added && d.delta <= 0) continue;
+        if (!added && d.delta >= 0) continue;
+        if (!best || std::abs(d.delta) > std::abs(best->delta)) best = &d;
     }
     return best;
-}
-
-const ItemCountDelta* primaryRemoved(const std::vector<ItemCountDelta>& deltas) {
-    const ItemCountDelta* best = nullptr;
-    for (const auto& d : deltas) {
-        if (d.delta >= 0) {
-            continue;
-        }
-        if (!best || d.delta < best->delta) {
-            best = &d;
-        }
-    }
-    return best;
-}
-
-bool allowsEmptyClass(FridgeEventType type) {
-    return type == FridgeEventType::OrganizeConfirmed || type == FridgeEventType::HandInterference;
 }
 
 ConfirmedInfo makeConfirmed(FridgeEventType type, const std::string& cls, int qty, float conf) {
     ConfirmedInfo out;
     out.type = type;
-    out.class_name = allowsEmptyClass(type) ? cls : sanitizeItemClass(cls);
+    out.class_name = cls;
     out.quantity = std::max(1, std::abs(qty));
-    out.confidence = conf;
+    out.confidence = std::clamp(conf, 0.f, 1.f);
     return out;
 }
 
-bool classMatchesDelta(const std::string& preferred, const std::string& delta_cls) {
-    return preferred.empty() || delta_cls.empty() || preferred == delta_cls;
+bool classMatches(const std::string& a, const std::string& b) {
+    return a.empty() || b.empty() || a == b;
 }
 
-bool classMatchesTrajectory(const std::string& cls, const ObjectTrajectoryEvidence& traj) {
-    return cls.empty() || traj.class_name.empty() || cls == traj.class_name;
+bool trajectorySupports(const ObjectTrajectoryEvidence& traj, ObjectTrajectoryAction expected) {
+    return traj.valid && traj.action == expected;
 }
 
-bool candidateAgrees(HandHeldInferredAction action, const CandidateInfo& c) {
-    if (action == HandHeldInferredAction::PutIn) {
-        return c.type == FridgeEventType::PutInCandidate || c.gesture == GestureType::PutIn;
-    }
-    if (action == HandHeldInferredAction::TakeOut) {
-        return c.type == FridgeEventType::TakeOutCandidate || c.gesture == GestureType::TakeOut;
-    }
-    return c.type == FridgeEventType::OrganizeCandidate || c.gesture == GestureType::Organize;
+// ---------------------------------------------------------------------------
+// Weighted evidence → put_score / take_score
+// ---------------------------------------------------------------------------
+
+struct ActionScores {
+    float put = 0.f;
+    float take = 0.f;
+    float conflict = 0.f;
+};
+
+ActionScores scoreHandHeld(const HandHeldEvidence& hh) {
+    ActionScores s;
+    if (hh.holding_on_enter)   s.put  += 0.30f + 0.10f * hh.confidence_enter;
+    if (!hh.holding_on_leave)  s.put  += 0.22f + 0.08f * (1.f - hh.confidence_leave);
+    if (hh.holding_on_leave)   s.take += 0.30f + 0.10f * hh.confidence_leave;
+    if (!hh.holding_on_enter)  s.take += 0.22f + 0.08f * (1.f - hh.confidence_enter);
+    return s;
 }
 
-bool trajectoryAgreesPutIn(const ObjectTrajectoryEvidence& traj) {
-    return traj.valid && traj.action == ObjectTrajectoryAction::PutIn;
+float scoreTrajectory(const ObjectTrajectoryEvidence& traj, ObjectTrajectoryAction target) {
+    if (!trajectorySupports(traj, target)) return 0.f;
+    float w = 0.18f + 0.10f * traj.confidence;
+    if (traj.boundary_cross_count > 0) w += 0.08f;
+    w += 0.06f * traj.same_motion_score;
+    return w;
 }
 
-bool trajectoryAgreesTakeOut(const ObjectTrajectoryEvidence& traj) {
-    return traj.valid && traj.action == ObjectTrajectoryAction::TakeOut;
+float scoreItemDelta(bool delta_matches, float weight) {
+    return delta_matches ? weight : 0.f;
 }
 
-ConfirmedInfo fuseWithoutHand(const FusionInput& in);
-
-ConfirmedInfo applyTrajectoryBoost(ConfirmedInfo out, HandHeldInferredAction hand_action,
-                                   const std::optional<ObjectTrajectoryEvidence>& traj) {
-    if (!traj || !traj->valid) {
-        return out;
-    }
-    const bool hand_put = hand_action == HandHeldInferredAction::PutIn;
-    const bool hand_take = hand_action == HandHeldInferredAction::TakeOut;
-    if (hand_put && trajectoryAgreesPutIn(*traj) &&
-        classMatchesTrajectory(out.class_name, *traj)) {
-        out.confidence = std::min(1.f, out.confidence + 0.08f);
-    } else if (hand_take && trajectoryAgreesTakeOut(*traj) &&
-               classMatchesTrajectory(out.class_name, *traj)) {
-        out.confidence = std::min(1.f, out.confidence + 0.08f);
-    } else if ((hand_put && trajectoryAgreesTakeOut(*traj)) ||
-               (hand_take && trajectoryAgreesPutIn(*traj))) {
-        return makeConfirmed(FridgeEventType::NeedsReview, out.class_name, out.quantity, 0.42f);
-    }
-    return out;
+float scoreCandidate(bool agrees, float weight) {
+    return agrees ? weight : 0.f;
 }
 
-ConfirmedInfo fuseWithHandHeld(const HandHeldEvidence& hand, HandHeldInferredAction action,
-                               const std::vector<ItemCountDelta>& item_delta,
-                               const std::optional<CandidateInfo>& candidate,
-                               const std::optional<ObjectTrajectoryEvidence>& traj) {
-    const bool added = hasAdded(item_delta);
-    const bool removed = hasRemoved(item_delta);
-    const bool flat = isFlat(item_delta);
-    const auto* add = primaryAdded(item_delta);
-    const auto* rem = primaryRemoved(item_delta);
-
-    auto bump = [&](ConfirmedInfo out) -> ConfirmedInfo {
-        if (candidate && candidateAgrees(action, *candidate)) {
-            out.confidence = std::min(1.f, out.confidence + 0.06f);
-        }
-        return applyTrajectoryBoost(std::move(out), action, traj);
-    };
-
-    if (action == HandHeldInferredAction::PutIn) {
-        const std::string hand_cls = sanitizeItemClass(hand.class_on_enter);
-        std::string cls =
-            hand_cls != "unknown"
-                ? hand_cls
-                : (add ? add->class_name
-                       : (traj && traj->valid ? traj->class_name
-                                              : (rem ? rem->class_name : "unknown")));
-        if (added && add && classMatchesDelta(hand_cls, add->class_name)) {
-            return bump(makeConfirmed(FridgeEventType::PutInConfirmed, add->class_name, add->delta,
-                                      std::max(0.85f, hand.confidence_enter)));
-        }
-        if (flat && traj && trajectoryAgreesPutIn(*traj) && classMatchesTrajectory(cls, *traj)) {
-            return bump(makeConfirmed(FridgeEventType::PutInConfirmed, traj->class_name, 1,
-                                      std::max(0.78f, traj->confidence)));
-        }
-        if (flat && cls == "unknown") {
-            return bump(makeConfirmed(FridgeEventType::NeedsReview, cls, 1,
-                                      std::max(0.5f, hand.confidence_enter)));
-        }
-        if (flat) {
-            return bump(makeConfirmed(FridgeEventType::PutInPending, cls, 1,
-                                      std::max(0.72f, hand.confidence_enter)));
-        }
-        return bump(makeConfirmed(FridgeEventType::PutInPending, cls, add ? add->delta : 1, 0.65f));
-    }
-
-    if (action == HandHeldInferredAction::TakeOut) {
-        const std::string hand_cls = sanitizeItemClass(hand.class_on_leave);
-        std::string cls =
-            hand_cls != "unknown"
-                ? hand_cls
-                : (rem ? rem->class_name
-                       : (traj && traj->valid ? traj->class_name
-                                              : (add ? add->class_name : "unknown")));
-        if (removed && rem && classMatchesDelta(hand_cls, rem->class_name)) {
-            return bump(makeConfirmed(FridgeEventType::TakeOutConfirmed, rem->class_name, rem->delta,
-                                      std::max(0.85f, hand.confidence_leave)));
-        }
-        if (flat && traj && trajectoryAgreesTakeOut(*traj) && classMatchesTrajectory(cls, *traj)) {
-            return bump(makeConfirmed(FridgeEventType::TakeOutConfirmed, traj->class_name, 1,
-                                      std::max(0.78f, traj->confidence)));
-        }
-        if (flat && cls == "unknown") {
-            return bump(makeConfirmed(FridgeEventType::NeedsReview, cls, 1,
-                                      std::max(0.5f, hand.confidence_leave)));
-        }
-        if (flat) {
-            return bump(makeConfirmed(FridgeEventType::TakeOutPending, cls, 1,
-                                      std::max(0.72f, hand.confidence_leave)));
-        }
-        return bump(makeConfirmed(FridgeEventType::TakeOutPending, cls,
-                                  rem ? std::abs(rem->delta) : 1, 0.65f));
-    }
-
-    if (action == HandHeldInferredAction::None) {
-        if (flat) {
-            return bump(makeConfirmed(FridgeEventType::OrganizeConfirmed, "", 0, 0.62f));
-        }
-        if (added || removed) {
-            const ItemCountDelta* pick = add ? add : rem;
-            return makeConfirmed(FridgeEventType::NeedsReview, pick ? pick->class_name : "unknown",
-                                 pick ? pick->delta : 0, 0.42f);
-        }
-    }
-
-    return makeConfirmed(FridgeEventType::NeedsReview, "", 0, 0.4f);
+float scoreClosedScan(bool confirm, float weight) {
+    return confirm ? weight : 0.f;
 }
 
-ConfirmedInfo fuseWithTrajectoryOnly(const FusionInput& in) {
-    const auto* traj = in.object_trajectory ? &*in.object_trajectory : nullptr;
-    if (!traj || !traj->valid) {
-        return fuseWithoutHand(in);
+ActionScores computeFusionScoresImpl(const FusionInput& in) {
+    ActionScores s;
+
+    if (in.hand_held && in.hand_held->enter_valid && in.hand_held->leave_valid) {
+        s = scoreHandHeld(*in.hand_held);
     }
-    if (traj->action == ObjectTrajectoryAction::PutIn ||
-        traj->action == ObjectTrajectoryAction::TakeOut) {
-        return makeConfirmed(FridgeEventType::NeedsReview, traj->class_name, 1, traj->confidence);
+
+    if (in.object_trajectory) {
+        s.put  += scoreTrajectory(*in.object_trajectory, ObjectTrajectoryAction::PutIn);
+        s.take += scoreTrajectory(*in.object_trajectory, ObjectTrajectoryAction::TakeOut);
+
+        if (trajectorySupports(*in.object_trajectory, ObjectTrajectoryAction::PutIn) &&
+            trajectorySupports(*in.object_trajectory, ObjectTrajectoryAction::TakeOut)) {
+            s.conflict += kConflictPenaltyHigh;
+        }
     }
-    return fuseWithoutHand(in);
+
+    if (hasAdded(in.item_delta)) s.put += 0.20f;
+    if (hasRemoved(in.item_delta)) s.take += 0.20f;
+    if (hasAdded(in.item_delta) && hasRemoved(in.item_delta)) s.conflict += 0.20f;
+
+    if (in.candidate) {
+        const auto& c = *in.candidate;
+        if (c.type == FridgeEventType::PutInCandidate || c.gesture == GestureType::PutIn)
+            s.put += 0.06f;
+        if (c.type == FridgeEventType::TakeOutCandidate || c.gesture == GestureType::TakeOut)
+            s.take += 0.06f;
+    }
+
+    if (in.closed_scan_confirm) {
+        if (in.hand_held && in.hand_held->holding_on_enter) s.put += 0.15f;
+        if (in.hand_held && in.hand_held->holding_on_leave) s.take += 0.10f;
+    }
+    if (in.closed_scan_class_missing > 0.f) {
+        s.take += 0.10f * std::min(1.f, in.closed_scan_class_missing);
+    }
+
+    s.put  = std::max(0.f, s.put  - s.conflict * 0.5f);
+    s.take = std::max(0.f, s.take - s.conflict * 0.5f);
+
+    return s;
+}
+
+}  // namespace
+
+FusionScores computeFusionScores(const FusionInput& in) {
+    ActionScores s = computeFusionScoresImpl(in);
+    return {s.put, s.take, s.conflict};
+}
+
+namespace {
+
+FridgeEventType decideEvent(float score, FridgeEventType confirm_type,
+                             FridgeEventType pending_type) {
+    if (score >= kConfirmThreshold) return confirm_type;
+    if (score >= kPendingThreshold) return pending_type;
+    return FridgeEventType::NeedsReview;
+}
+
+ConfirmedInfo buildResult(FridgeEventType type, const std::string& cls, int qty, float score) {
+    if (type == FridgeEventType::NeedsReview)
+        return makeConfirmed(type, cls, 1, std::max(0.40f, score));
+    return makeConfirmed(type, cls, qty, std::clamp(score, 0.65f, 1.f));
+}
+
+std::string pickClass(const FusionInput& in, bool is_put) {
+    if (in.hand_held) {
+        auto& cls = is_put ? in.hand_held->class_on_enter : in.hand_held->class_on_leave;
+        if (!cls.empty() && cls != "unknown") return cls;
+    }
+    if (in.object_trajectory && in.object_trajectory->valid &&
+        !in.object_trajectory->class_name.empty()) {
+        return in.object_trajectory->class_name;
+    }
+    const auto* d = primaryDelta(in.item_delta, is_put);
+    if (d && !d->class_name.empty()) return d->class_name;
+    const auto* alt = primaryDelta(in.item_delta, !is_put);
+    if (alt && !alt->class_name.empty()) return alt->class_name;
+    return "unknown";
+}
+
+ConfirmedInfo fuseWithHandHeld(const FusionInput& in) {
+    const ActionScores s = computeFusionScoresImpl(in);
+
+    if (s.conflict >= kConflictPenaltyHigh) {
+        const std::string cls = in.hand_held ? in.hand_held->class_on_enter : "unknown";
+        std::cout << "[fusion] NeedsReview conflict cls=" << cls
+                  << " enter_holding=" << (in.hand_held && in.hand_held->holding_on_enter)
+                  << " leave_holding=" << (in.hand_held && in.hand_held->holding_on_leave)
+                  << " put=" << s.put << " take=" << s.take
+                  << " traj_action="
+                  << (in.object_trajectory
+                          ? objectTrajectoryActionName(in.object_trajectory->action)
+                          : "none")
+                  << " delta_added=" << hasAdded(in.item_delta)
+                  << " delta_removed=" << hasRemoved(in.item_delta) << "\n";
+        return makeConfirmed(FridgeEventType::NeedsReview, cls, 1, 0.45f);
+    }
+
+    bool put_stronger = s.put > s.take;
+    const float chosen_score = put_stronger ? s.put : s.take;
+
+    if (chosen_score < kPendingThreshold) {
+        return makeConfirmed(FridgeEventType::OrganizeConfirmed, "", 0, 0.50f);
+    }
+
+    const auto* delta = primaryDelta(in.item_delta, put_stronger);
+    const FridgeEventType ev = decideEvent(
+        chosen_score,
+        put_stronger ? FridgeEventType::PutInConfirmed : FridgeEventType::TakeOutConfirmed,
+        put_stronger ? FridgeEventType::PutInPending : FridgeEventType::TakeOutPending);
+
+    const std::string cls = pickClass(in, put_stronger);
+    const int qty = delta ? std::abs(delta->delta) : 1;
+
+    const ConfirmedInfo result = buildResult(ev, cls, qty, chosen_score);
+    if (result.type == FridgeEventType::NeedsReview) {
+        std::cout << "[fusion] NeedsReview cls=" << cls
+                  << " enter_holding=" << (in.hand_held && in.hand_held->holding_on_enter)
+                  << " leave_holding=" << (in.hand_held && in.hand_held->holding_on_leave)
+                  << " put=" << s.put << " take=" << s.take
+                  << " traj_action="
+                  << (in.object_trajectory
+                          ? objectTrajectoryActionName(in.object_trajectory->action)
+                          : "none")
+                  << " delta_added=" << hasAdded(in.item_delta)
+                  << " delta_removed=" << hasRemoved(in.item_delta) << "\n";
+    }
+    return result;
 }
 
 ConfirmedInfo fuseWithoutHand(const FusionInput& in) {
-    const bool added = hasAdded(in.item_delta);
-    const bool removed = hasRemoved(in.item_delta);
-    const bool flat = isFlat(in.item_delta);
-    const auto* add = primaryAdded(in.item_delta);
-    const auto* rem = primaryRemoved(in.item_delta);
-
     if (in.object_trajectory && in.object_trajectory->valid &&
         (in.object_trajectory->action == ObjectTrajectoryAction::PutIn ||
          in.object_trajectory->action == ObjectTrajectoryAction::TakeOut)) {
-        return fuseWithTrajectoryOnly(in);
+        return makeConfirmed(FridgeEventType::NeedsReview,
+                             in.object_trajectory->class_name, 1,
+                             in.object_trajectory->confidence);
     }
 
-    if (added || removed) {
-        const ItemCountDelta* pick = add ? add : rem;
-        return makeConfirmed(FridgeEventType::NeedsReview, pick ? pick->class_name : "unknown",
-                             pick ? pick->delta : 0, 0.38f);
+    if (hasAdded(in.item_delta) || hasRemoved(in.item_delta)) {
+        const auto* pick = primaryDelta(in.item_delta, hasAdded(in.item_delta));
+        return makeConfirmed(FridgeEventType::NeedsReview,
+                             pick ? pick->class_name : "unknown",
+                             pick ? std::abs(pick->delta) : 0, 0.38f);
     }
-    if (flat) {
-        return makeConfirmed(FridgeEventType::OrganizeConfirmed, "", 0, 0.5f);
+    if (isFlat(in.item_delta)) {
+        return makeConfirmed(FridgeEventType::OrganizeConfirmed, "", 0, 0.50f);
     }
-    (void)in.candidate;
-    return makeConfirmed(FridgeEventType::HandInterference, "", 0, 0.4f);
+    return makeConfirmed(FridgeEventType::HandInterference, "", 0, 0.40f);
 }
 
 }  // namespace
 
 ConfirmedInfo fuseInteraction(const FusionInput& in) {
     if (in.hand_held && in.hand_held->enter_valid && in.hand_held->leave_valid) {
-        const HandHeldInferredAction action = inferHandHeldAction(*in.hand_held);
-        if (action == HandHeldInferredAction::PutIn || action == HandHeldInferredAction::TakeOut ||
-            action == HandHeldInferredAction::None) {
-            return fuseWithHandHeld(*in.hand_held, action, in.item_delta, in.candidate,
-                                  in.object_trajectory);
-        }
+        return fuseWithHandHeld(in);
     }
     return fuseWithoutHand(in);
 }

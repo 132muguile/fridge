@@ -5,19 +5,26 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include <opencv2/core.hpp>
 
 #include "fridge/core/config.hpp"
+#include "fridge/core/spsc_ring_buffer.hpp"
 #include "fridge/session/session_types.hpp"
 #include "fridge/vision/detect_frame_prep.hpp"
 #include "fridge/vision/item_detector.hpp"
 
 namespace fridge {
 
-/** Item RKNN on a worker thread; latest frame only (same pattern as AsyncHandDetector). */
+struct ItemFrameSlot {
+    cv::Mat frame;
+    DetectFramePrep prep;
+};
+
+/** Item pipeline: ring -> PreprocessExecutor -> NpuExecutor -> PostprocessExecutor. */
 class AsyncItemDetector {
 public:
     AsyncItemDetector() = default;
@@ -43,6 +50,13 @@ public:
 
 private:
     void workerLoop();
+    void publishStreamResult(std::vector<ItemDetection> items, DetectFramePrep prep, float max_score);
+    void publishSnapshotResult(std::vector<ItemDetection> items, const std::string& tag, int session_id,
+                               float max_score);
+    void runTiledJob(cv::Mat frame, bool is_snapshot, const std::string& snapshot_tag,
+                     int snapshot_session_id, DetectFramePrep prep);
+    void runSingleFrameJob(cv::Mat frame, bool is_snapshot, const std::string& snapshot_tag,
+                           int snapshot_session_id, DetectFramePrep prep);
 
     AppConfig cfg_;
     std::unique_ptr<ItemDetector> detector_;
@@ -51,12 +65,13 @@ private:
     std::condition_variable cv_;
     bool running_ = false;
 
-    cv::Mat pending_frame_;
-    DetectFramePrep pending_prep_;
-    bool pending_ready_ = false;
-    bool pending_is_snapshot_ = false;
-    std::string pending_snapshot_tag_;
-    int pending_snapshot_session_id_ = 0;
+    static constexpr size_t kFrameRingCap = 3;
+    SpscRingBuffer<ItemFrameSlot, kFrameRingCap> frame_ring_;
+
+    bool snapshot_ready_ = false;
+    cv::Mat snapshot_frame_;
+    std::string snapshot_tag_;
+    int snapshot_session_id_ = 0;
 
     std::vector<ItemDetection> latest_items_;
     DetectFramePrep latest_prep_;
@@ -69,6 +84,9 @@ private:
     uint64_t result_seq_ = 0;
     uint64_t consumed_seq_ = 0;
     std::atomic<uint64_t> infer_count_{0};
+    std::atomic<uint64_t> decode_job_seq_{0};
+    uint64_t published_stream_decode_seq_ = 0;
+    uint64_t published_snapshot_decode_seq_ = 0;
 };
 
 }  // namespace fridge

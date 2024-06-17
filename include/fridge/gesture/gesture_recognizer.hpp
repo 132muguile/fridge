@@ -10,6 +10,8 @@ struct TrackLeaveSession {
     int inside_dwell_frames = 0;
     float first_overlap = 0.f;
     float max_overlap = 0.f;
+    float max_inside_overlap = 0.f;
+    bool saw_boundary = false;
     float first_cx = 0.f;
     float first_cy = 0.f;
     float last_cx = 0.f;

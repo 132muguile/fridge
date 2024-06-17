@@ -12,11 +12,17 @@
 #include "fridge/core/config.hpp"
 #include "fridge/vision/hand_detect_result.hpp"
 #include "fridge/vision/detect_frame_prep.hpp"
+#include "fridge/core/spsc_ring_buffer.hpp"
 #include "fridge/vision/hand_detector.hpp"
 
 namespace fridge {
 
-/** RKNN on a worker thread; only the latest submitted frame is inferred (no queue). */
+struct HandFrameSlot {
+    cv::Mat frame;
+    DetectFramePrep prep;
+};
+
+/** Async hand pipeline: ring -> PreprocessExecutor -> NpuExecutor -> PostprocessExecutor. */
 class AsyncHandDetector {
 public:
     AsyncHandDetector() = default;
@@ -50,15 +56,16 @@ private:
     std::condition_variable cv_;
     bool running_ = false;
 
-    cv::Mat pending_frame_;
-    DetectFramePrep pending_prep_;
-    bool pending_ready_ = false;
+    static constexpr size_t kFrameRingCap = 3;
+    SpscRingBuffer<HandFrameSlot, kFrameRingCap> frame_ring_;
 
     HandDetectResult latest_result_;
     DetectFramePrep latest_prep_;
     uint64_t result_seq_ = 0;
     uint64_t consumed_seq_ = 0;
     std::atomic<uint64_t> infer_count_{0};
+    std::atomic<uint64_t> decode_job_seq_{0};
+    uint64_t published_decode_seq_ = 0;
 };
 
 }  // namespace fridge

@@ -45,25 +45,36 @@ Rect2f expandBox(const Rect2f& box, float margin_ratio, int frame_w, int frame_h
 }  // namespace
 
 HandTracker::HandTracker(int max_missed_frames, float iou_match_thresh, float center_match_thresh,
-                         float roi_x_min, float roi_x_max, float roi_y_min, float roi_y_max,
-                         float roi_margin, float roi_overlap_min, bool require_roi_for_track,
-                         float roi_inside_overlap, float roi_outside_overlap, int zone_enter_frames,
-                         int zone_exit_frames, float smooth_alpha, int hold_frames,
-                         int min_display_frames, const std::string& visual_tracker,
-                         int visual_fail_limit, int rknn_state_limit, int rknn_show_limit,
-                         int rknn_lost_limit, float low_max_area_growth,
-                         float track_display_max_width_ratio, float track_display_max_height_ratio,
-                         bool track_debug_log, float spawn_min_score, bool kalman_assoc)
+                         float detect_x_min, float detect_x_max, float detect_y_min,
+                         float detect_y_max, float boundary_x_min, float boundary_x_max,
+                         float boundary_y_min, float boundary_y_max, float inside_x_min,
+                         float inside_x_max, float inside_y_min, float inside_y_max, float roi_margin,
+                         float roi_overlap_min, bool require_roi_for_track, float roi_inside_overlap,
+                         float roi_outside_overlap, int zone_enter_frames, int zone_exit_frames,
+                         float smooth_alpha, int hold_frames, int min_display_frames,
+                         const std::string& visual_tracker, int visual_fail_limit,
+                         int rknn_state_limit, int rknn_show_limit, int rknn_lost_limit,
+                         float low_max_area_growth, float track_display_max_width_ratio,
+                         float track_display_max_height_ratio, bool track_debug_log,
+                         float spawn_min_score, float rknn_snap_iou_thresh, bool kalman_assoc)
     : max_missed_frames_(max_missed_frames),
       hold_frames_(hold_frames),
       min_display_frames_(std::max(1, min_display_frames)),
       iou_match_thresh_(std::max(0.05f, std::min(0.95f, iou_match_thresh))),
       center_match_thresh_(std::max(0.2f, std::min(2.f, center_match_thresh))),
       smooth_alpha_(std::max(0.1f, std::min(0.95f, smooth_alpha))),
-      roi_x_min_(roi_x_min),
-      roi_x_max_(roi_x_max),
-      roi_y_min_(roi_y_min),
-      roi_y_max_(roi_y_max),
+      detect_x_min_(detect_x_min),
+      detect_x_max_(detect_x_max),
+      detect_y_min_(detect_y_min),
+      detect_y_max_(detect_y_max),
+      boundary_x_min_(boundary_x_min),
+      boundary_x_max_(boundary_x_max),
+      boundary_y_min_(boundary_y_min),
+      boundary_y_max_(boundary_y_max),
+      inside_x_min_(inside_x_min),
+      inside_x_max_(inside_x_max),
+      inside_y_min_(inside_y_min),
+      inside_y_max_(inside_y_max),
       roi_margin_(std::max(0.f, roi_margin)),
       roi_overlap_min_(std::max(0.f, std::min(1.f, roi_overlap_min))),
       roi_inside_overlap_(std::max(0.f, std::min(1.f, roi_inside_overlap))),
@@ -80,6 +91,7 @@ HandTracker::HandTracker(int max_missed_frames, float iou_match_thresh, float ce
       track_display_max_width_ratio_(std::max(0.12f, track_display_max_width_ratio)),
       track_display_max_height_ratio_(std::max(0.12f, track_display_max_height_ratio)),
       spawn_min_score_(std::max(0.05f, spawn_min_score)),
+      rknn_snap_iou_thresh_(std::max(0.05f, std::min(0.95f, rknn_snap_iou_thresh))),
       kalman_assoc_(kalman_assoc) {
     if (visual_tracker == "off" || visual_tracker == "none" || visual_tracker == "false" ||
         visual_tracker == "0") {
@@ -147,33 +159,60 @@ void HandTracker::smoothBox(HandTrack& track, const Rect2f& measured) {
     track.smoothed_box.y2 = a * measured.y2 + b * track.smoothed_box.y2;
 }
 
-void HandTracker::updateZone(HandTrack& track, float overlap, bool center_in_roi) {
-    track.roi_overlap = overlap;
-    const bool was_inside = track.zone == HandZone::Inside;
+HandZone HandTracker::measureZone(const Rect2f& box, int frame_w, int frame_h) const {
+    if (handCenterInRoi(box, frame_w, frame_h, inside_x_min_, inside_x_max_, inside_y_min_,
+                        inside_y_max_, 0.f) &&
+        boxOverlapFractionInRoi(box, frame_w, frame_h, inside_x_min_, inside_x_max_, inside_y_min_,
+                                inside_y_max_, 0.f) >= roi_inside_overlap_) {
+        return HandZone::Inside;
+    }
+    if (handCenterInRoi(box, frame_w, frame_h, boundary_x_min_, boundary_x_max_, boundary_y_min_,
+                        boundary_y_max_, 0.f)) {
+        return HandZone::Boundary;
+    }
+    return HandZone::Outside;
+}
 
+void HandTracker::updateZone(HandTrack& track, const Rect2f& box, int frame_w, int frame_h) {
+    const HandZone measured = measureZone(box, frame_w, frame_h);
+    if (measured == HandZone::Inside) {
+        track.roi_overlap = boxOverlapFractionInRoi(box, frame_w, frame_h, inside_x_min_,
+                                                    inside_x_max_, inside_y_min_, inside_y_max_, 0.f);
+    } else {
+        track.roi_overlap = boxOverlapFractionInRoi(box, frame_w, frame_h, detect_x_min_,
+                                                    detect_x_max_, detect_y_min_, detect_y_max_,
+                                                    roi_margin_);
+    }
+    if (measured == HandZone::Boundary) {
+        track.saw_boundary = true;
+    }
+
+    const bool was_inside = track.zone == HandZone::Inside;
     if (!was_inside) {
-        if (center_in_roi && overlap >= roi_inside_overlap_) {
+        if (measured == HandZone::Inside) {
             track.inner_streak += 1;
+            track.outer_streak = 0;
         } else {
             track.inner_streak = 0;
+            track.outer_streak =
+                measured == HandZone::Outside ? track.outer_streak + 1 : 0;
         }
-        track.outer_streak = (!center_in_roi || overlap <= roi_outside_overlap_)
-                                 ? track.outer_streak + 1
-                                 : 0;
         if (track.inner_streak >= zone_enter_frames_) {
             track.zone = HandZone::Inside;
             track.saw_inner = true;
             track.outer_streak = 0;
+        } else if (measured == HandZone::Boundary) {
+            track.zone = HandZone::Boundary;
         } else {
             track.zone = HandZone::Outside;
-            if (!center_in_roi || overlap <= roi_outside_overlap_) {
+            if (measured == HandZone::Outside) {
                 track.saw_outer = true;
             }
         }
         return;
     }
 
-    if (!center_in_roi || overlap <= roi_outside_overlap_) {
+    if (measured != HandZone::Inside) {
         track.outer_streak += 1;
         track.inner_streak = 0;
     } else {
@@ -181,8 +220,10 @@ void HandTracker::updateZone(HandTrack& track, float overlap, bool center_in_roi
         track.inner_streak += 1;
     }
     if (track.outer_streak >= zone_exit_frames_) {
-        track.zone = HandZone::Outside;
-        track.saw_outer = true;
+        track.zone = measured == HandZone::Boundary ? HandZone::Boundary : HandZone::Outside;
+        if (track.zone == HandZone::Outside) {
+            track.saw_outer = true;
+        }
         track.inner_streak = 0;
     }
 }
@@ -201,8 +242,8 @@ bool HandTracker::centerInRoi(const Rect2f& box, int frame_w, int frame_h, float
         return false;
     }
     const float m = margin >= 0.f ? margin : roi_margin_;
-    return boxOverlapFractionInRoi(box, frame_w, frame_h, roi_x_min_, roi_x_max_, roi_y_min_,
-                                   roi_y_max_, m) >= roi_overlap_min_;
+    return boxOverlapFractionInRoi(box, frame_w, frame_h, detect_x_min_, detect_x_max_, detect_y_min_,
+                                   detect_y_max_, m) >= roi_overlap_min_;
 }
 
 bool HandTracker::boxOkForTrack(const Rect2f& box, int frame_w, int frame_h, float margin) const {
@@ -216,12 +257,13 @@ bool HandTracker::boxOutsideInteractionRoi(const Rect2f& box, int frame_w, int f
     if (frame_w <= 0 || frame_h <= 0) {
         return true;
     }
-    if (!handCenterInRoi(box, frame_w, frame_h, roi_x_min_, roi_x_max_, roi_y_min_, roi_y_max_,
-                         roi_margin_)) {
+    if (!handCenterInRoi(box, frame_w, frame_h, detect_x_min_, detect_x_max_, detect_y_min_,
+                         detect_y_max_, roi_margin_)) {
         return true;
     }
-    return boxOverlapFractionInRoi(box, frame_w, frame_h, roi_x_min_, roi_x_max_, roi_y_min_,
-                                   roi_y_max_, roi_margin_) <= roi_outside_overlap_;
+    return boxOverlapFractionInRoi(box, frame_w, frame_h, detect_x_min_, detect_x_max_,
+                                   detect_y_min_, detect_y_max_, roi_margin_) <=
+           roi_outside_overlap_;
 }
 
 bool HandTracker::clampVisualBoxGrowth(const Rect2f& prev, Rect2f& measured, float max_area_scale) {
@@ -243,11 +285,16 @@ bool HandTracker::clampVisualBoxGrowth(const Rect2f& prev, Rect2f& measured, flo
 
 void HandTracker::applyMeasurement(HandTrack& track, const Rect2f& box, float score,
                                    TrackQuality quality, int frame_w, int frame_h,
-                                   bool update_zone) {
+                                   bool update_zone, bool snap_box) {
     track.last.score = score;
     track.quality = quality;
     track.active = quality != TrackQuality::Lost && quality != TrackQuality::Stale;
-    smoothBox(track, box);
+    if (snap_box) {
+        track.smoothed_box = box;
+        track.has_smoothed_box = true;
+    } else {
+        smoothBox(track, box);
+    }
     track.last.box = track.smoothed_box;
     if (quality == TrackQuality::Detected || quality == TrackQuality::Tracked) {
         track.missed_frames = 0;
@@ -263,11 +310,7 @@ void HandTracker::applyMeasurement(HandTrack& track, const Rect2f& box, float sc
         track.cx_history.erase(track.cx_history.begin());
         track.cy_history.erase(track.cy_history.begin());
     }
-    const float overlap = boxOverlapFractionInRoi(track.smoothed_box, frame_w, frame_h, roi_x_min_,
-                                                  roi_x_max_, roi_y_min_, roi_y_max_, roi_margin_);
-    const bool center_in = handCenterInRoi(track.smoothed_box, frame_w, frame_h, roi_x_min_,
-                                           roi_x_max_, roi_y_min_, roi_y_max_, roi_margin_);
-    updateZone(track, overlap, center_in);
+    updateZone(track, track.smoothed_box, frame_w, frame_h);
     clampTrackBoxSize(track, frame_w, frame_h);
 }
 
@@ -315,6 +358,7 @@ void HandTracker::resetGestureState(int track_id) {
         if (entry->track.id == track_id) {
             entry->track.saw_outer = false;
             entry->track.saw_inner = false;
+            entry->track.saw_boundary = false;
             entry->track.outer_streak = 0;
             entry->track.inner_streak = 0;
             entry->track.zone = HandZone::Unknown;
@@ -516,11 +560,12 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
         return entries_[a]->track.age_frames > entries_[b]->track.age_frames;
     });
 
-    auto applyDet = [&](TrackEntry& entry, const HandDetection& det) {
+    auto applyDet = [&](TrackEntry& entry, const HandDetection& det, bool snap_box) {
         entry.track.last = det;
         entry.track.rknn_missed = 0;
         entry.visual_fail = 0;
-        applyMeasurement(entry.track, det.box, det.score, TrackQuality::Detected, frame_w, frame_h);
+        applyMeasurement(entry.track, det.box, det.score, TrackQuality::Detected, frame_w, frame_h,
+                         true, snap_box);
         kalmanCorrect(entry, entry.track.smoothed_box);
         initVisualTracker(entry, frame_bgr, entry.track.smoothed_box, frame_w, frame_h);
     };
@@ -551,13 +596,16 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
             const float ov = rectIou(pred, det_box);
             const float cd = centerDistanceNorm(
                 entry.track.has_smoothed_box ? entry.track.smoothed_box : pred, det_box);
-            if (ov < 0.08f && cd > 0.85f) {
+            if ((ov < 0.08f && cd > 0.85f) || (ov < 0.12f && cd > 0.55f)) {
                 best_idx = -1;
             }
         }
         if (best_idx >= 0) {
             high_used[static_cast<size_t>(best_idx)] = true;
-            applyDet(entry, high_detections[static_cast<size_t>(best_idx)]);
+            const Rect2f pred = associationPredict(entry, frame_w, frame_h);
+            const Rect2f& det_box = high_detections[static_cast<size_t>(best_idx)].box;
+            const bool snap = rectIou(pred, det_box) < rknn_snap_iou_thresh_;
+            applyDet(entry, high_detections[static_cast<size_t>(best_idx)], snap);
             continue;
         }
 
@@ -577,8 +625,10 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
             entry.track.last = det;
             entry.track.rknn_missed = 0;
             entry.visual_fail = 0;
+            const Rect2f pred = associationPredict(entry, frame_w, frame_h);
+            const bool snap = rectIou(pred, det.box) < rknn_snap_iou_thresh_;
             applyMeasurement(entry.track, det.box, det.score, TrackQuality::Detected, frame_w,
-                             frame_h);
+                             frame_h, true, snap);
             kalmanCorrect(entry, entry.track.smoothed_box);
             initVisualTracker(entry, frame_bgr, entry.track.smoothed_box, frame_w, frame_h);
             continue;
@@ -587,8 +637,8 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
         const Rect2f cur_box =
             entry.track.has_smoothed_box ? entry.track.smoothed_box : entry.track.last.box;
         const float roi_ov =
-            boxOverlapFractionInRoi(cur_box, frame_w, frame_h, roi_x_min_, roi_x_max_, roi_y_min_,
-                                    roi_y_max_, roi_margin_);
+            boxOverlapFractionInRoi(cur_box, frame_w, frame_h, detect_x_min_, detect_x_max_,
+                                    detect_y_min_, detect_y_max_, roi_margin_);
         entry.track.roi_overlap = roi_ov;
 
         if (boxOutsideInteractionRoi(cur_box, frame_w, frame_h)) {
@@ -685,7 +735,7 @@ std::vector<HandTrack> HandTracker::update(const cv::Mat& frame_bgr,
         entry->track.id = next_id_++;
         entry->track.missed_frames = 0;
         entry->track.age_frames = 1;
-        applyDet(*entry, high_detections[i]);
+        applyDet(*entry, high_detections[i], false);
         entries_.push_back(std::move(entry));
         ++created;
         if (track_debug_log_ && rknn_frame) {
@@ -763,8 +813,8 @@ std::vector<HandTrack> HandTracker::visibleTracks() const {
         if (boxOutsideInteractionRoi(vis_box, last_frame_w_, last_frame_h_)) {
             continue;
         }
-        if (!handCenterInRoi(vis_box, last_frame_w_, last_frame_h_, roi_x_min_, roi_x_max_,
-                             roi_y_min_, roi_y_max_, roi_margin_)) {
+        if (!handCenterInRoi(vis_box, last_frame_w_, last_frame_h_, detect_x_min_, detect_x_max_,
+                             detect_y_min_, detect_y_max_, roi_margin_)) {
             continue;
         }
         visible.push_back(t);

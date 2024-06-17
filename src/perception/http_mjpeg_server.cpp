@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "fridge/core/detect_quality.hpp"
 #include "fridge/perception/jpeg_encode.hpp"
 
 namespace fridge {
@@ -127,6 +128,41 @@ bool requestAcceptsHtml(const char* req) {
     return false;
 }
 
+void splitPathAndQuery(const std::string& in, std::string& path, std::string& query) {
+    const auto q = in.find('?');
+    if (q == std::string::npos) {
+        path = in;
+        query.clear();
+        return;
+    }
+    path = in.substr(0, q);
+    query = in.substr(q + 1);
+}
+
+std::string queryParam(const std::string& query, const std::string& key) {
+    if (query.empty() || key.empty()) {
+        return {};
+    }
+    const std::string needle = key + "=";
+    size_t pos = 0;
+    while (pos < query.size()) {
+        const size_t amp = query.find('&', pos);
+        const std::string pair = query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
+        if (pair.rfind(needle, 0) == 0) {
+            return pair.substr(needle.size());
+        }
+        if (amp == std::string::npos) {
+            break;
+        }
+        pos = amp + 1;
+    }
+    return {};
+}
+
+bool requestIsPost(const char* req) {
+    return req && std::strncmp(req, "POST ", 5) == 0;
+}
+
 bool sendHttpRedirect(int client, const std::string& location) {
     std::ostringstream resp;
     resp << "HTTP/1.1 302 Found\r\n"
@@ -143,6 +179,33 @@ bool sendHttpRedirect(int client, const std::string& location) {
 void HttpMjpegServer::setWebStatus(const HttpMjpegWebStatus& status) {
     std::lock_guard<std::mutex> lock(status_mutex_);
     web_status_ = status;
+}
+
+std::string HttpMjpegServer::requestQualityPresetChange(const std::string& preset_id) {
+    if (!findDetectQualityPreset(preset_id)) {
+        return "{\"ok\":false,\"error\":\"unknown_preset\"}";
+    }
+    {
+        std::lock_guard<std::mutex> lock(quality_mutex_);
+        pending_quality_preset_ = preset_id;
+    }
+    const DetectQualityPresetDef* p = findDetectQualityPreset(preset_id);
+    std::ostringstream os;
+    os << "{\"ok\":true,\"preset\":\"" << jsonEscape(preset_id) << "\""
+       << ",\"detect_max_width\":" << p->detect_max_width
+       << ",\"item_detect_max_width\":" << p->item_detect_max_width
+       << ",\"label\":\"" << jsonEscape(p->label) << "\"}";
+    return os.str();
+}
+
+std::optional<std::string> HttpMjpegServer::consumePendingQualityPreset() {
+    std::lock_guard<std::mutex> lock(quality_mutex_);
+    if (!pending_quality_preset_) {
+        return std::nullopt;
+    }
+    std::string out = *pending_quality_preset_;
+    pending_quality_preset_.reset();
+    return out;
 }
 
 void HttpMjpegServer::pushEventJson(const std::string& json_object) {
@@ -177,7 +240,34 @@ std::string HttpMjpegServer::statusJson() const {
        << ",\"gesture\":\"" << jsonEscape(s.gesture) << "\""
        << ",\"track_count\":" << s.track_count << ",\"dwell_frames\":" << s.dwell_frames
        << ",\"motion\":" << s.motion_score << ",\"pending_review\":" << s.pending_review
+       << ",\"detect_quality_preset\":\"" << jsonEscape(s.detect_quality_preset) << "\""
+       << ",\"detect_max_width\":" << s.detect_max_width
+       << ",\"item_detect_max_width\":" << s.item_detect_max_width
        << ",\"inventory\":" << (s.inventory_json.empty() ? "[]" : s.inventory_json) << "}";
+    return os.str();
+}
+
+std::string HttpMjpegServer::qualityApiJson() const {
+    HttpMjpegWebStatus s;
+    {
+        std::lock_guard<std::mutex> lock(status_mutex_);
+        s = web_status_;
+    }
+    std::ostringstream os;
+    os << "{\"current\":\"" << jsonEscape(s.detect_quality_preset) << "\""
+       << ",\"detect_max_width\":" << s.detect_max_width
+       << ",\"item_detect_max_width\":" << s.item_detect_max_width << ",\"presets\":[";
+    bool first = true;
+    for (const auto& p : detectQualityPresets()) {
+        if (!first) {
+            os << ',';
+        }
+        first = false;
+        os << "{\"id\":\"" << jsonEscape(p.id) << "\",\"label\":\"" << jsonEscape(p.label)
+           << "\",\"detect_max_width\":" << p.detect_max_width
+           << ",\"item_detect_max_width\":" << p.item_detect_max_width << "}";
+    }
+    os << "]}";
     return os.str();
 }
 
@@ -283,6 +373,7 @@ aside{background:var(--panel);border-left:1px solid var(--border);display:flex;f
 button{background:var(--bg);color:var(--text);border:1px solid var(--border);
   border-radius:6px;padding:6px 12px;font-size:.82rem;cursor:pointer}
 button:hover{border-color:var(--accent);color:var(--accent)}
+button.quality-active{border-color:var(--ok);color:var(--ok);font-weight:600}
 footer{padding:4px 14px;font-size:.7rem;color:var(--muted);border-top:1px solid var(--border);flex-shrink:0}
 body.sidebar-hidden main{grid-template-columns:1fr 0}
 body.sidebar-hidden aside{display:none}
@@ -325,6 +416,11 @@ body.sidebar-hidden aside{display:none}
       </div>
     </div>
     <div class="panel">
+      <h2>检测画质</h2>
+      <div class="toolbar" id="qualityBtns"></div>
+      <p class="inv-hint" id="qualityHint">加载中…</p>
+    </div>
+    <div class="panel">
       <h2>冰箱库存</h2>
       <p class="inv-hint" style="margin:-4px 0 8px">置信度 · 关门连续未见到次数</p>
       <div class="inventory-list" id="inventoryList"><div class="inv-empty">加载中…</div></div>
@@ -336,7 +432,7 @@ body.sidebar-hidden aside{display:none}
     </div>
   </aside>
 </main>
-<footer>视频 <code>/stream</code> · 状态 <code>/api/status</code> · 请使用板子 IP 访问（非 localhost）</footer>
+<footer>视频 <code>/stream</code> · 状态 <code>/api/status</code> · 画质 <code>/api/quality</code> · 请使用板子 IP 访问（非 localhost）</footer>
 <script>
 (function(){
   const stream=document.getElementById('stream');
@@ -464,6 +560,57 @@ body.sidebar-hidden aside{display:none}
   }
 
   let lastInvJson='';
+  let qualityPresets=[];
+  let currentQuality='balanced';
+
+  function updateQualityHint(q){
+    const el=document.getElementById('qualityHint');
+    const hand=q.detect_max_width||0;
+    const item=q.item_detect_max_width||0;
+    let label=currentQuality;
+    for(let i=0;i<qualityPresets.length;++i){
+      if(qualityPresets[i].id===currentQuality){ label=qualityPresets[i].label; break; }
+    }
+    el.textContent='当前 '+label+' · 手部缩放 '+hand+'px · 物品 '+item+'px';
+  }
+
+  function renderQualityBtns(){
+    const el=document.getElementById('qualityBtns');
+    if(!qualityPresets.length){ el.innerHTML=''; return; }
+    el.innerHTML=qualityPresets.map(function(p){
+      const active=p.id===currentQuality?' quality-active':'';
+      return '<button type="button" class="'+active+'" data-preset="'+p.id+'">'+escHtml(p.label)+'</button>';
+    }).join('');
+    el.querySelectorAll('button[data-preset]').forEach(function(btn){
+      btn.onclick=function(){ setQuality(btn.getAttribute('data-preset')); };
+    });
+  }
+
+  async function loadQuality(){
+    try{
+      const r=await fetch('/api/quality');
+      const q=await r.json();
+      qualityPresets=q.presets||[];
+      currentQuality=q.current||'balanced';
+      renderQualityBtns();
+      updateQualityHint(q);
+    }catch(e){}
+  }
+
+  async function setQuality(id){
+    if(!id||id===currentQuality) return;
+    try{
+      const r=await fetch('/api/quality?preset='+encodeURIComponent(id),{method:'POST'});
+      const j=await r.json();
+      if(!j.ok) return;
+      currentQuality=j.preset||id;
+      renderQualityBtns();
+      updateQualityHint(j);
+      reloadStream();
+      pollStatus();
+    }catch(e){}
+  }
+
   async function pollStatus(){
     try{
       const r=await fetch('/api/status');
@@ -518,6 +665,13 @@ body.sidebar-hidden aside{display:none}
         lastInvJson=invKey;
         renderInventory(inv,s.pending_review||0);
       }
+      if(s.detect_quality_preset&&s.detect_quality_preset!==currentQuality){
+        currentQuality=s.detect_quality_preset;
+        renderQualityBtns();
+      }
+      if(s.detect_max_width!=null){
+        updateQualityHint({detect_max_width:s.detect_max_width,item_detect_max_width:s.item_detect_max_width});
+      }
     }catch(e){}
   }
 
@@ -539,6 +693,7 @@ body.sidebar-hidden aside{display:none}
     }catch(e){}
   }
 
+  loadQuality();
   pollStatus();pollEvents();
   setInterval(pollStatus,400);
   setInterval(pollEvents,600);
@@ -692,7 +847,10 @@ void HttpMjpegServer::serveClient(int client) {
         req[rn] = '\0';
     }
 
-    const std::string path = requestPath(req);
+    const std::string path_raw = requestPath(req);
+    std::string path;
+    std::string query;
+    splitPathAndQuery(path_raw, path, query);
 
     if (path == "/api/status") {
         sendHttpResponse(client, 200, "application/json; charset=utf-8", statusJson());
@@ -704,9 +862,19 @@ void HttpMjpegServer::serveClient(int client) {
         ::close(client);
         return;
     }
+    if (path == "/api/quality") {
+        if (requestIsPost(req)) {
+            const std::string preset = queryParam(query, "preset");
+            sendHttpResponse(client, 200, "application/json; charset=utf-8",
+                             requestQualityPresetChange(preset));
+        } else {
+            sendHttpResponse(client, 200, "application/json; charset=utf-8", qualityApiJson());
+        }
+        ::close(client);
+        return;
+    }
 
-    const bool wants_stream =
-        path == "/stream" || path == "/mjpeg" || path.find("/stream?") == 0;
+    const bool wants_stream = path == "/stream" || path == "/mjpeg";
 
     if (wants_stream && requestAcceptsHtml(req)) {
         sendHttpRedirect(client, "/");

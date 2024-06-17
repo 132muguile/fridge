@@ -237,6 +237,46 @@ void InventoryStore::addPendingAction(int session_id, int64_t timestamp_ms,
               << " session=" << session_id << "\n";
 }
 
+void InventoryStore::confirmPendingFromClosedScanOnly(
+    const std::vector<ItemDetection>& scan) {
+    if (pending_actions_.empty()) return;
+    const auto prev_counts = countItemsByClass(last_closed_baseline_);
+    const auto observed = countItemsByClass(scan);
+
+    std::vector<PendingAction> remaining;
+    remaining.reserve(pending_actions_.size());
+    for (const auto& p : pending_actions_) {
+        const std::string& cls = p.class_name;
+        const int pv = prev_counts.count(cls) ? prev_counts.at(cls) : 0;
+        const int nv = observed.count(cls) ? observed.at(cls) : 0;
+        ConfirmedInfo c;
+        c.class_name = cls;
+        c.confidence = 0.82f;
+        bool confirmed = false;
+
+        if (p.intent == FridgeEventType::PutInPending && nv > pv) {
+            c.type = FridgeEventType::PutInConfirmed;
+            c.quantity = std::max(1, nv - pv);
+            confirmed = true;
+        } else if (p.intent == FridgeEventType::TakeOutPending && nv < pv) {
+            c.type = FridgeEventType::TakeOutConfirmed;
+            c.quantity = std::max(1, pv - nv);
+            confirmed = true;
+        }
+
+        if (confirmed) {
+            std::vector<ItemCountDelta> d;
+            applyConfirmed(c, 0, d);
+            std::cout << "[inventory] closed_scan_light confirmed "
+                      << fridgeEventTypeName(c.type) << ":" << cls << "\n";
+        } else {
+            remaining.push_back(p);
+        }
+    }
+    pending_actions_ = std::move(remaining);
+    save();
+}
+
 void InventoryStore::applyPositiveObservation(const std::string& cls, int observed_qty,
                                               int64_t timestamp_ms,
                                               std::vector<ItemCountDelta>& deltas) {

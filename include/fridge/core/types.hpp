@@ -58,6 +58,9 @@ struct HandDetection {
 enum class HandZone {
     Unknown = 0,
     Outside,
+    /** Hand center in entry_boundary band (fridge door opening). */
+    Boundary,
+    /** Hand center in inside_roi (true fridge interior). */
     Inside
 };
 
@@ -94,16 +97,28 @@ inline bool trackQualityTrustsTracker(TrackQuality q) {
 
 enum class InteractionFsmState {
     Idle = 0,
-    HandInside,
-    HandLeft
+    HandApproach,
+    HandInsideTracking,
+    HandLeaving,
+    AwaitAfterSnapshot,
+    AwaitClosedConfirm,
+    Done
 };
 
 inline const char* interactionFsmStateName(InteractionFsmState s) {
     switch (s) {
-        case InteractionFsmState::HandInside:
+        case InteractionFsmState::HandApproach:
+            return "approach";
+        case InteractionFsmState::HandInsideTracking:
             return "inside";
-        case InteractionFsmState::HandLeft:
-            return "left";
+        case InteractionFsmState::HandLeaving:
+            return "leaving";
+        case InteractionFsmState::AwaitAfterSnapshot:
+            return "await_snapshot";
+        case InteractionFsmState::AwaitClosedConfirm:
+            return "await_closed";
+        case InteractionFsmState::Done:
+            return "done";
         default:
             return "idle";
     }
@@ -113,6 +128,8 @@ inline const char* handZoneName(HandZone z) {
     switch (z) {
         case HandZone::Outside:
             return "outside";
+        case HandZone::Boundary:
+            return "boundary";
         case HandZone::Inside:
             return "inside";
         default:

@@ -166,6 +166,40 @@ YoloV8OutputDesc RknnModel::yoloOutputDesc() const {
     return desc;
 }
 
+OutputTensorDesc RknnModel::outputTensorDesc() const {
+    OutputTensorDesc desc;
+    if (outputs_.empty()) {
+        return desc;
+    }
+    const auto& out = outputs_[0];
+    desc.elem_count = outputElementCount();
+    desc.byte_size = static_cast<size_t>(out.size);
+    desc.scale = out.scale;
+    desc.zp = out.zp;
+    switch (out.type) {
+        case RKNN_TENSOR_FLOAT16:
+            desc.elem_type = TensorElemType::Float16;
+            break;
+        case RKNN_TENSOR_INT8:
+            desc.elem_type = TensorElemType::Int8;
+            desc.is_quant = true;
+            break;
+        case RKNN_TENSOR_UINT8:
+            desc.elem_type = TensorElemType::Uint8;
+            desc.is_quant = true;
+            break;
+        case RKNN_TENSOR_FLOAT32:
+        default:
+            desc.elem_type = TensorElemType::Float32;
+            break;
+    }
+    if (out.qnt_type == RKNN_TENSOR_QNT_AFFINE_ASYMMETRIC ||
+        out.qnt_type == RKNN_TENSOR_QNT_DFP) {
+        desc.is_quant = true;
+    }
+    return desc;
+}
+
 size_t RknnModel::outputElementCount() const {
     if (outputs_.empty()) {
         return 0;

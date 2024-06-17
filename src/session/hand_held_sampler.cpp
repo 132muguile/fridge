@@ -16,25 +16,32 @@ void HandHeldSampler::reset() {
     enter_samples_.clear();
     leave_samples_.clear();
     evidence_ = {};
+    motion_state_ = {};
+    hand_track_id_ = -1;
 }
 
-void HandHeldSampler::onHandEnter(const Rect2f& hand_box) {
+void HandHeldSampler::onHandEnter(const Rect2f& hand_box, int hand_track_id) {
     if (!cfg_.hand_held_infer_enabled) {
         return;
     }
     reset();
+    hand_track_id_ = hand_track_id;
     enter_hand_box_ = hand_box;
     has_enter_box_ = true;
     phase_ = HandHeldSamplingPhase::Enter;
 }
 
-void HandHeldSampler::onHandLeave(const Rect2f& hand_box) {
+void HandHeldSampler::onHandLeave(const Rect2f& hand_box, int hand_track_id) {
     if (!cfg_.hand_held_infer_enabled) {
         return;
+    }
+    if (hand_track_id >= 0) {
+        hand_track_id_ = hand_track_id;
     }
     leave_hand_box_ = hand_box;
     has_leave_box_ = true;
     finalizeEnterIfNeeded();
+    motion_state_ = {};
     phase_ = HandHeldSamplingPhase::Leave;
     leave_started_ms_ = 0;
 }
@@ -71,7 +78,7 @@ void HandHeldSampler::pushEnterSample(const Rect2f& hand_box,
     if (static_cast<int>(enter_samples_.size()) >= cap) {
         return;
     }
-    enter_samples_.push_back(detectHandHeldOnFrame(cfg_, hand_box, items));
+    enter_samples_.push_back(detectHandHeldOnFrame(cfg_, hand_box, items, &motion_state_));
 }
 
 void HandHeldSampler::pushLeaveSample(const Rect2f& hand_box,
@@ -81,7 +88,7 @@ void HandHeldSampler::pushLeaveSample(const Rect2f& hand_box,
         tryCompleteLeave(leave_started_ms_ > 0 ? leave_started_ms_ : 0);
         return;
     }
-    leave_samples_.push_back(detectHandHeldOnFrame(cfg_, hand_box, items));
+    leave_samples_.push_back(detectHandHeldOnFrame(cfg_, hand_box, items, &motion_state_));
     if (static_cast<int>(leave_samples_.size()) >= cap) {
         phase_ = HandHeldSamplingPhase::Complete;
         rebuildEvidence();
@@ -90,7 +97,7 @@ void HandHeldSampler::pushLeaveSample(const Rect2f& hand_box,
 
 void HandHeldSampler::finalizeEnterIfNeeded() {
     if (enter_samples_.empty() && has_enter_box_) {
-        enter_samples_.push_back(detectHandHeldOnFrame(cfg_, enter_hand_box_, {}));
+        enter_samples_.push_back(detectHandHeldOnFrame(cfg_, enter_hand_box_, {}, &motion_state_));
     }
 }
 
@@ -114,6 +121,7 @@ void HandHeldSampler::tryCompleteLeave(int64_t timestamp_ms) {
 
 void HandHeldSampler::rebuildEvidence() {
     evidence_ = aggregateHandHeldSamples(cfg_, enter_samples_, leave_samples_);
+    evidence_.hand_track_id = hand_track_id_;
 }
 
 bool HandHeldSampler::ready() const {

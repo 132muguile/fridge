@@ -1,6 +1,12 @@
 #include "fridge/vision/async_item_detector.hpp"
 
+#include "fridge/runtime/postprocess_executor.hpp"
+#include "fridge/runtime/preprocess_executor.hpp"
+
+#include <future>
 #include <iostream>
+#include <memory>
+#include <utility>
 
 namespace fridge {
 
@@ -9,6 +15,8 @@ AsyncItemDetector::~AsyncItemDetector() { stop(); }
 bool AsyncItemDetector::start(const AppConfig& cfg) {
     stop();
     cfg_ = cfg;
+    PreprocessExecutor::instance().start();
+    PostprocessExecutor::instance().start();
     detector_ = std::make_unique<ItemDetector>();
     if (!detector_->init(cfg)) {
         detector_.reset();
@@ -16,7 +24,7 @@ bool AsyncItemDetector::start(const AppConfig& cfg) {
     }
     running_ = true;
     worker_ = std::thread(&AsyncItemDetector::workerLoop, this);
-    std::cout << "[AsyncItemDetector] worker started (snapshot + optional stream)\n";
+    std::cout << "[AsyncItemDetector] pipeline worker started (ring -> preprocess -> NPU -> postprocess)\n";
     return true;
 }
 
@@ -24,7 +32,9 @@ void AsyncItemDetector::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         running_ = false;
-        pending_ready_ = false;
+        snapshot_ready_ = false;
+        snapshot_frame_.release();
+        frame_ring_.clear();
     }
     cv_.notify_all();
     if (worker_.joinable()) {
@@ -37,12 +47,14 @@ void AsyncItemDetector::submitDetectFrame(cv::Mat detect_bgr, const DetectFrameP
     if (detect_bgr.empty()) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    pending_frame_ = std::move(detect_bgr);
-    pending_prep_ = prep;
-    pending_prep_.bgr.release();
-    pending_is_snapshot_ = false;
-    pending_ready_ = true;
+    ItemFrameSlot slot;
+    slot.frame = std::move(detect_bgr);
+    slot.prep = prep;
+    slot.prep.bgr.release();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        frame_ring_.push(std::move(slot));
+    }
     cv_.notify_one();
 }
 
@@ -51,20 +63,18 @@ void AsyncItemDetector::submitSnapshot(cv::Mat full_bgr, const std::string& tag,
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    pending_frame_ = std::move(full_bgr);
-    pending_prep_ = {};
-    pending_is_snapshot_ = true;
-    pending_snapshot_tag_ = tag;
-    pending_snapshot_session_id_ = session_id;
-    pending_ready_ = true;
+    snapshot_frame_ = std::move(full_bgr);
+    snapshot_tag_ = tag;
+    snapshot_session_id_ = session_id;
+    snapshot_ready_ = true;
     cv_.notify_one();
 }
 
 void AsyncItemDetector::clearPending() {
     std::lock_guard<std::mutex> lock(mutex_);
-    pending_ready_ = false;
-    pending_frame_.release();
-    pending_is_snapshot_ = false;
+    snapshot_ready_ = false;
+    snapshot_frame_.release();
+    frame_ring_.clear();
 }
 
 bool AsyncItemDetector::consumeIfNew(std::vector<ItemDetection>& out, DetectFramePrep& prep,
@@ -103,6 +113,146 @@ float AsyncItemDetector::lastMaxScore() const {
 
 bool AsyncItemDetector::isReady() const { return detector_ != nullptr; }
 
+void AsyncItemDetector::publishStreamResult(std::vector<ItemDetection> items, DetectFramePrep prep,
+                                            float max_score) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    latest_items_ = std::move(items);
+    latest_prep_ = prep;
+    latest_max_score_ = max_score;
+    ++result_seq_;
+}
+
+void AsyncItemDetector::publishSnapshotResult(std::vector<ItemDetection> items,
+                                              const std::string& tag, int session_id,
+                                              float max_score) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    latest_snapshot_items_ = std::move(items);
+    latest_snapshot_tag_ = tag;
+    latest_snapshot_session_id_ = session_id;
+    latest_max_score_ = max_score;
+    ++snapshot_seq_;
+}
+
+void AsyncItemDetector::runTiledJob(cv::Mat frame, bool is_snapshot, const std::string& snapshot_tag,
+                                    int snapshot_session_id, DetectFramePrep prep) {
+    if (!detector_) {
+        return;
+    }
+
+    ItemDetector* det = detector_.get();
+    const uint64_t job_seq = ++decode_job_seq_;
+
+    PreprocessExecutor::instance().submit(
+        is_snapshot ? PreprocessExecutor::Priority::Hand : PreprocessExecutor::Priority::Item,
+        [this, det, frame = std::move(frame), prep, is_snapshot, snapshot_tag, snapshot_session_id,
+         job_seq]() mutable {
+            if (!PostprocessExecutor::instance().isRunning()) {
+                return;
+            }
+
+            auto batch = std::make_shared<TiledInferBatch>();
+            if (!det->beginTiledInfer(frame, *batch)) {
+                return;
+            }
+
+            infer_count_.fetch_add(1);
+
+            PostprocessExecutor::instance().submit(
+                [this, det, batch, prep, is_snapshot, snapshot_tag, snapshot_session_id, job_seq]() mutable {
+                    const auto items = det->finishTiledDecode(*batch, true);
+                    const float max_score = det->lastMaxScore();
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (is_snapshot) {
+                        if (job_seq < published_snapshot_decode_seq_) {
+                            return;
+                        }
+                        published_snapshot_decode_seq_ = job_seq;
+                        latest_snapshot_items_ = items;
+                        latest_snapshot_tag_ = snapshot_tag;
+                        latest_snapshot_session_id_ = snapshot_session_id;
+                        latest_max_score_ = max_score;
+                        ++snapshot_seq_;
+                    } else {
+                        if (job_seq < published_stream_decode_seq_) {
+                            return;
+                        }
+                        published_stream_decode_seq_ = job_seq;
+                        latest_items_ = items;
+                        latest_prep_ = prep;
+                        latest_max_score_ = max_score;
+                        ++result_seq_;
+                    }
+                });
+        },
+        !is_snapshot);
+}
+
+void AsyncItemDetector::runSingleFrameJob(cv::Mat frame, bool is_snapshot,
+                                          const std::string& snapshot_tag, int snapshot_session_id,
+                                          DetectFramePrep prep) {
+    if (!detector_) {
+        return;
+    }
+
+    ItemDetector* det = detector_.get();
+    const uint64_t job_seq = ++decode_job_seq_;
+
+    PreprocessExecutor::instance().submit(
+        is_snapshot ? PreprocessExecutor::Priority::Hand : PreprocessExecutor::Priority::Item,
+        [this, det, frame = std::move(frame), prep, is_snapshot, snapshot_tag, snapshot_session_id,
+         job_seq]() mutable {
+            if (!PostprocessExecutor::instance().isRunning()) {
+                return;
+            }
+
+            RknnPreprocessResult rknn_prep;
+            LetterboxMeta letterbox;
+            if (!det->preprocessFrame(frame, rknn_prep, letterbox)) {
+                return;
+            }
+
+            auto output = std::make_shared<InferOutput>();
+            auto npu_future = std::make_shared<std::future<bool>>(
+                det->runNpuAsync(rknn_prep, letterbox, *output));
+            const int cols = frame.cols;
+            const int rows = frame.rows;
+
+            infer_count_.fetch_add(1);
+
+            PostprocessExecutor::instance().submit(
+                [this, det, output, npu_future, prep, cols, rows, is_snapshot, snapshot_tag,
+                 snapshot_session_id, job_seq]() mutable {
+                    if (!npu_future->valid() || !npu_future->get()) {
+                        return;
+                    }
+                    const auto items = det->decodeOutput(std::move(*output), cols, rows, true);
+                    const float max_score = det->lastMaxScore();
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (is_snapshot) {
+                        if (job_seq < published_snapshot_decode_seq_) {
+                            return;
+                        }
+                        published_snapshot_decode_seq_ = job_seq;
+                        latest_snapshot_items_ = items;
+                        latest_snapshot_tag_ = snapshot_tag;
+                        latest_snapshot_session_id_ = snapshot_session_id;
+                        latest_max_score_ = max_score;
+                        ++snapshot_seq_;
+                    } else {
+                        if (job_seq < published_stream_decode_seq_) {
+                            return;
+                        }
+                        published_stream_decode_seq_ = job_seq;
+                        latest_items_ = items;
+                        latest_prep_ = prep;
+                        latest_max_score_ = max_score;
+                        ++result_seq_;
+                    }
+                });
+        },
+        !is_snapshot);
+}
+
 void AsyncItemDetector::workerLoop() {
     while (true) {
         cv::Mat frame;
@@ -110,49 +260,41 @@ void AsyncItemDetector::workerLoop() {
         bool is_snapshot = false;
         std::string snapshot_tag;
         int snapshot_session_id = 0;
+
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this] { return pending_ready_ || !running_; });
-            if (!running_ && !pending_ready_) {
+            cv_.wait(lock, [this] {
+                return snapshot_ready_ || !frame_ring_.empty() || !running_;
+            });
+            if (!running_ && !snapshot_ready_ && frame_ring_.empty()) {
                 break;
             }
-            frame = std::move(pending_frame_);
-            prep = pending_prep_;
-            is_snapshot = pending_is_snapshot_;
-            snapshot_tag = pending_snapshot_tag_;
-            snapshot_session_id = pending_snapshot_session_id_;
-            pending_ready_ = false;
-            pending_is_snapshot_ = false;
+            if (snapshot_ready_) {
+                frame = std::move(snapshot_frame_);
+                snapshot_tag = snapshot_tag_;
+                snapshot_session_id = snapshot_session_id_;
+                snapshot_ready_ = false;
+                is_snapshot = true;
+            } else {
+                ItemFrameSlot slot;
+                if (!frame_ring_.popLatest(slot)) {
+                    continue;
+                }
+                frame = std::move(slot.frame);
+                prep = slot.prep;
+            }
         }
 
-        if (frame.empty() || !detector_) {
+        if (frame.empty()) {
             continue;
         }
 
-        std::vector<ItemDetection> items;
-        if (is_snapshot) {
-            items = cfg_.item_tile_enabled ? detector_->detectTiled(frame) : detector_->detect(frame);
-            const float max_score = detector_->lastMaxScore();
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                latest_snapshot_items_ = items;
-                latest_snapshot_tag_ = snapshot_tag;
-                latest_snapshot_session_id_ = snapshot_session_id;
-                latest_max_score_ = max_score;
-                ++snapshot_seq_;
-            }
+        if (cfg_.item_tile_enabled) {
+            runTiledJob(std::move(frame), is_snapshot, snapshot_tag, snapshot_session_id, prep);
         } else {
-            items = detector_->detect(frame);
-            const float max_score = detector_->lastMaxScore();
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                latest_items_ = items;
-                latest_prep_ = prep;
-                latest_max_score_ = max_score;
-                ++result_seq_;
-            }
+            runSingleFrameJob(std::move(frame), is_snapshot, snapshot_tag, snapshot_session_id,
+                              prep);
         }
-        infer_count_.fetch_add(1);
     }
 }
 

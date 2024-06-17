@@ -37,9 +37,9 @@ GestureResult GestureRecognizer::classifyLeave(const TrackLeaveSession& session)
         return out;
     }
 
-    const bool entered_from_outside = session.first_overlap < cfg_.roi_outside_overlap &&
-                                      session.max_overlap >= cfg_.roi_inside_overlap;
-    const bool stayed_inside = session.max_overlap >= cfg_.roi_inside_overlap;
+    const bool entered_from_outside = session.saw_boundary &&
+                                      session.max_inside_overlap >= cfg_.roi_inside_overlap;
+    const bool stayed_inside = session.max_inside_overlap >= cfg_.roi_inside_overlap;
 
     if (entered_from_outside && dy > 0.04f) {
         out.type = GestureType::PutIn;

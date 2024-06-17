@@ -10,7 +10,7 @@ namespace fridge {
 namespace {
 
 ItemTile makeTile(const cv::Mat& full_bgr, int abs_x1, int abs_y1, int abs_x2, int abs_y2,
-                  int max_width) {
+                  int max_width, bool prefer_rga) {
     ItemTile tile;
     const int w = full_bgr.cols;
     const int h = full_bgr.rows;
@@ -22,12 +22,14 @@ ItemTile makeTile(const cv::Mat& full_bgr, int abs_x1, int abs_y1, int abs_x2, i
         return tile;
     }
 
-    const cv::Mat crop = full_bgr(cv::Rect(abs_x1, abs_y1, abs_x2 - abs_x1, abs_y2 - abs_y1));
-    tile.prep.map_w = crop.cols;
-    tile.prep.map_h = crop.rows;
+    const int crop_w = abs_x2 - abs_x1;
+    const int crop_h = abs_y2 - abs_y1;
+    tile.prep.map_w = crop_w;
+    tile.prep.map_h = crop_h;
     tile.prep.offset_x = abs_x1;
     tile.prep.offset_y = abs_y1;
-    tile.bgr = resizeBgrMaxWidth(crop, max_width);
+    tile.bgr = cropResizeBgrMaxWidth(full_bgr, abs_x1, abs_y1, crop_w, crop_h, max_width,
+                                     prefer_rga);
     tile.prep.detect_w = tile.bgr.cols;
     tile.prep.detect_h = tile.bgr.rows;
     finalizeDetectPrepGeometry(tile.prep);
@@ -51,7 +53,7 @@ std::vector<ItemTile> buildItemRoiTiles(const cv::Mat& full_bgr, const AppConfig
         return tiles;
     }
 
-    const Rect2f roi = roiRectFromConfig(full_bgr.cols, full_bgr.rows, cfg);
+    const Rect2f roi = itemDetectRoiRectFromConfig(full_bgr.cols, full_bgr.rows, cfg);
     const int roi_x1 = static_cast<int>(roi.x1);
     const int roi_y1 = static_cast<int>(roi.y1);
     const int roi_x2 = static_cast<int>(roi.x2);
@@ -82,7 +84,8 @@ std::vector<ItemTile> buildItemRoiTiles(const cv::Mat& full_bgr, const AppConfig
             const int local_y2 = (r + 1) * base_th + (r < rows - 1 ? oh / 2 : 0);
 
             ItemTile tile = makeTile(full_bgr, roi_x1 + local_x1, roi_y1 + local_y1,
-                                     roi_x1 + local_x2, roi_y1 + local_y2, max_width);
+                                     roi_x1 + local_x2, roi_y1 + local_y2, max_width,
+                                     cfg.rknn_rga_preprocess);
             if (!tile.bgr.empty()) {
                 tiles.push_back(std::move(tile));
             }

@@ -10,11 +10,14 @@ Decode notes:
   (classification branch missing) — replace the model file; conversion is done off-device.
 - Input is letterboxed to the model input size, RGB, uint8 (RKNN normalizes /255).
 
-- best_wuping_rk3566.rknn  YOLOv8 item detector (640x640, RK3566, use this)
+- new_box_best_rk3566.rknn  YOLOv8 item detector (640x640, RK3566, current)
   Output dims [1,9,8400] (5 classes). Memory layout: ch-major.
-  labels: fruit, vegetable, drink, packaged_food, meat (config/wuping_data.yaml)
-  config: item_model_path=models/best_wuping_rk3566.rknn
-           item_class_names_path=config/wuping_data.yaml
+  labels: drinks, fruit, meat, packaged_food, vegetable (config/new_box_data.yaml)
+  config: item_model_path=models/new_box_best_rk3566.rknn
+           item_class_names_path=config/new_box_data.yaml
+
+- best_wuping_rk3566.rknn  (legacy) same layout as new_box; kept for rollback
+  labels: config/wuping_data.yaml
 
 - fruit_rk3566_fp16.rknn  (legacy 34-class, output [1,38,8400])
   labels: config/data_fruit34.yaml

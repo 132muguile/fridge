@@ -4,12 +4,16 @@
 #include "fridge/session/session_types.hpp"
 
 #include <cstdint>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <opencv2/core.hpp>
 #include <string>
 #include <vector>
 
 #include "fridge/runtime/i_infer_engine.hpp"
+#include "fridge/runtime/rknn_preprocess.hpp"
+#include "fridge/vision/item_tiled_infer.hpp"
 #include "fridge/vision/yolo_v8_decoder.hpp"
 
 namespace fridge {
@@ -19,8 +23,18 @@ class ItemDetector {
 public:
     bool init(const AppConfig& cfg);
     std::vector<ItemDetection> detect(const cv::Mat& bgr);
+    bool runInfer(const cv::Mat& bgr, InferOutput& output);
+    bool preprocessFrame(const cv::Mat& bgr, RknnPreprocessResult& prep, LetterboxMeta& letterbox);
+    std::future<bool> runNpuAsync(const RknnPreprocessResult& prep, const LetterboxMeta& letterbox,
+                                  InferOutput& output);
+    std::vector<ItemDetection> decodeOutput(InferOutput output, int cols, int rows,
+                                            bool count_infer);
     /** ROI 2×2 tiled infer; outputs full-frame coordinates. */
     std::vector<ItemDetection> detectTiled(const cv::Mat& full_bgr);
+    /** Preprocess all tiles + enqueue NPU (non-blocking decode). */
+    bool beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& batch);
+    /** Wait NPU, decode tiles, merge NMS. */
+    std::vector<ItemDetection> finishTiledDecode(TiledInferBatch& batch, bool count_infer);
 
     bool isReady() const { return ready_; }
     uint64_t inferCount() const { return infer_count_; }
@@ -33,6 +47,7 @@ private:
     std::vector<ItemDetection> detectOnMat(const cv::Mat& bgr, bool count_infer);
 
     AppConfig cfg_;
+    mutable std::mutex mutex_;
     std::unique_ptr<IInferEngine> engine_;
     YoloV8Decoder decoder_;
     std::vector<std::string> class_names_;

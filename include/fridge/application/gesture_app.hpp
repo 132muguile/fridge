@@ -60,6 +60,10 @@ private:
     void pushStream(const cv::Mat& frame);
     float roiMotionScore(const cv::Mat& frame);
     bool shouldSubmitInfer(const cv::Mat& frame);
+    bool handInferBoostActive() const;
+    void submitHandDetectFrame(const cv::Mat& frame);
+    void applyQualityPreset(const std::string& preset_id);
+    void pollHttpCommands();
 
     RoiMotionState motion_state_;
 
@@ -107,12 +111,13 @@ private:
     void pushHttpEvent(const FridgeEvent& e);
     void updateHttpStatus(const TrackInteractionUpdate* fsm_out);
     void finalizeStreamFrame(cv::Mat& vis_frame);
-    void feedHandHeldSession(const FrameMeta& meta, const HandTrack* primary);
+    void feedHandHeldSession(const FrameMeta& meta, const TrackInteractionUpdate& fsm_out);
     std::vector<HandDetection> last_raw_decode_;
     std::vector<HandDetection> debug_raw_high_;
     std::vector<HandDetection> debug_roi_high_;
     std::vector<HandDetection> debug_sanity_high_;
     DetectFramePrep debug_prep_;
+    DetectFramePrep last_det_prep_;
     uint64_t debug_prep_seq_ = 0;
 
     int last_post_raw_ = -1;

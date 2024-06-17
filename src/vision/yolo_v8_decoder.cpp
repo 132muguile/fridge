@@ -3,25 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 #include "fridge/core/types.hpp"
 #include "fridge/vision/detection.hpp"
 #include "fridge/vision/nms_utils.hpp"
+#include "fridge/vision/tensor_reader.hpp"
 
 namespace fridge {
 namespace {
-
-float sigmoid(float x) {
-    x = std::max(-50.f, std::min(50.f, x));
-    return 1.f / (1.f + std::exp(-x));
-}
-
-float toProbability(float raw) {
-    if (raw >= 0.f && raw <= 1.f) {
-        return raw;
-    }
-    return sigmoid(raw);
-}
 
 std::vector<Detection> nms(std::vector<Detection> dets, float nms_thresh) {
     return nmsGreedy(
@@ -61,23 +51,12 @@ HandDetection toHandDetection(const Detection& d) {
 
 namespace {
 
-float maxClassScore(const float* data,
-                    int num_boxes,
-                    int num_classes,
+float maxClassScore(const InferTensorReader& reader, int num_boxes, int num_classes,
                     bool box_major) {
-    const int stride = 4 + num_classes;
-    auto at = [&](int ch, int box) -> float {
-        if (box_major) {
-            return data[box * stride + ch];
-        }
-        return data[static_cast<size_t>(ch) * static_cast<size_t>(num_boxes) +
-               static_cast<size_t>(box)];
-    };
-
     float max_score = 0.f;
     for (int i = 0; i < num_boxes; ++i) {
         for (int c = 0; c < num_classes; ++c) {
-            max_score = std::max(max_score, toProbability(at(4 + c, i)));
+            max_score = std::max(max_score, toProbability(reader.at(4 + c, i, box_major)));
         }
     }
     return max_score;
@@ -88,29 +67,24 @@ float maxClassScore(const float* data,
 LayoutScoreProbe YoloV8Decoder::probeLayoutScores(const InferOutput& output) const {
     LayoutScoreProbe p;
     const auto& yolo = output.yolo;
-    if (output.tensor.empty() || yolo.num_boxes <= 0 || yolo.num_classes <= 0) {
+    const InferTensorReader reader(output);
+    if (reader.empty()) {
         return p;
     }
 
-    const float* data = output.tensor.data();
-    p.tensor_elems = output.tensor.size();
-    p.tensor_min = output.tensor[0];
-    p.tensor_max = output.tensor[0];
-    for (float v : output.tensor) {
-        p.tensor_min = std::min(p.tensor_min, v);
-        p.tensor_max = std::max(p.tensor_max, v);
-    }
+    p.tensor_elems = reader.elemCount();
+    p.tensor_min = reader.minValue();
+    p.tensor_max = reader.maxValue();
 
     const int num_boxes = yolo.num_boxes;
     const int num_classes = yolo.num_classes;
-    const int stride = 4 + num_classes;
     const int cls_ch = 4;
 
-    p.ch_major_max = maxClassScore(data, num_boxes, num_classes, false);
-    p.box_major_max = maxClassScore(data, num_boxes, num_classes, true);
+    p.ch_major_max = maxClassScore(reader, num_boxes, num_classes, false);
+    p.box_major_max = maxClassScore(reader, num_boxes, num_classes, true);
 
-    p.raw_cls_ch0 = data[static_cast<size_t>(cls_ch) * static_cast<size_t>(num_boxes)];
-    p.raw_cls_bm0 = data[cls_ch + 0 * stride];
+    p.raw_cls_ch0 = reader.at(cls_ch, 0, false);
+    p.raw_cls_bm0 = reader.at(cls_ch, 0, true);
 
     return p;
 }
@@ -124,12 +98,12 @@ void YoloV8Decoder::dumpCandidates(const InferOutput& output, int origin_w, int 
                                    int top_n) const {
     const auto& yolo = output.yolo;
     const auto& in = output.input;
-    if (output.tensor.empty() || yolo.num_boxes <= 0 || yolo.num_classes <= 0) {
+    const InferTensorReader reader(output);
+    if (reader.empty()) {
         std::cout << "[decode-dump] empty tensor\n";
         return;
     }
 
-    const float* data = output.tensor.data();
     const int num_boxes = yolo.num_boxes;
     const int num_classes = yolo.num_classes;
     const int stride = 4 + num_classes;
@@ -137,25 +111,19 @@ void YoloV8Decoder::dumpCandidates(const InferOutput& output, int origin_w, int 
     const bool letterbox = output.letterbox.enabled && output.letterbox.scale > 1e-6f;
 
     {
-        const size_t n = output.tensor.size();
+        const size_t n = reader.elemCount();
         std::cout << "[decode-dump] raw tensor head:";
         for (size_t k = 0; k < 12 && k < n; ++k) {
-            std::cout << " " << output.tensor[k];
+            std::cout << " " << reader.linearAt(k);
         }
-        std::cout << "\n[decode-dump] raw tensor tail:";
-        for (size_t k = (n > 12 ? n - 12 : 0); k < n; ++k) {
-            std::cout << " " << output.tensor[k];
-        }
-        // count zeros in the ch-major conf block [4*N .. 5*N)
+        std::cout << "\n[decode-dump] ch-major conf-block zeros:";
         size_t conf_zeros = 0;
-        const size_t conf_begin = static_cast<size_t>(cls_ch) * static_cast<size_t>(num_boxes);
-        for (size_t k = conf_begin; k < conf_begin + num_boxes && k < n; ++k) {
-            if (output.tensor[k] == 0.f) {
+        for (int i = 0; i < num_boxes; ++i) {
+            if (reader.at(cls_ch, i, false) == 0.f) {
                 ++conf_zeros;
             }
         }
-        std::cout << "\n[decode-dump] ch-major conf-block[" << conf_begin << ".." << conf_begin + num_boxes
-                  << ") zeros=" << conf_zeros << "/" << num_boxes << "\n";
+        std::cout << conf_zeros << "/" << num_boxes << "\n";
     }
     const float lb_scale = output.letterbox.scale;
     const float lb_pad_x = static_cast<float>(output.letterbox.pad_x);
@@ -163,13 +131,7 @@ void YoloV8Decoder::dumpCandidates(const InferOutput& output, int origin_w, int 
 
     for (int layout = 0; layout < 2; ++layout) {
         const bool box_major = (layout == 1);
-        auto at = [&](int ch, int box) -> float {
-            if (box_major) {
-                return data[static_cast<size_t>(box) * stride + ch];
-            }
-            return data[static_cast<size_t>(ch) * static_cast<size_t>(num_boxes) +
-                   static_cast<size_t>(box)];
-        };
+        auto at = [&](int ch, int box) -> float { return reader.at(ch, box, box_major); };
 
         // Per-channel min/max. The SCORE channel is the one entirely within [0,1].
         // Coordinate channels (cx,cy,w,h) will span up to ~input size (416).
@@ -310,14 +272,13 @@ std::vector<Detection> YoloV8Decoder::decode(const InferOutput& output,
     std::vector<Detection> detections;
     const auto& yolo = output.yolo;
     const auto& in = output.input;
-    if (output.tensor.empty() || yolo.num_boxes <= 0 || yolo.num_classes <= 0) {
+    const InferTensorReader reader(output);
+    if (reader.empty()) {
         return detections;
     }
 
-    const float* data = output.tensor.data();
     const int num_boxes = yolo.num_boxes;
     const int num_classes = yolo.num_classes;
-    const int stride = 4 + num_classes;
     const bool letterbox = output.letterbox.enabled && output.letterbox.scale > 1e-6f;
     const float stretch_x =
         letterbox ? 1.f : static_cast<float>(origin_w) / static_cast<float>(in.width);
@@ -330,29 +291,24 @@ std::vector<Detection> YoloV8Decoder::decode(const InferOutput& output,
     // hand_rk3566_fp16: cx,cy,w,h；布局由 rknn_output_layout 在 HandDetector 中写入 yolo.box_major_layout
     const bool box_major = yolo.box_major_layout;
 
-    auto at = [&](int ch, int box) -> float {
-        if (box_major) {
-            return data[box * stride + ch];
-        }
-        return data[static_cast<size_t>(ch) * static_cast<size_t>(num_boxes) +
-               static_cast<size_t>(box)];
-    };
+    auto at = [&](int ch, int box) -> float { return reader.at(ch, box, box_major); };
 
     detections.reserve(32);
 
     for (int i = 0; i < num_boxes; ++i) {
         int best_class = -1;
-        float best_score = 0.f;
+        float best_raw = -std::numeric_limits<float>::infinity();
         for (int c = 0; c < num_classes; ++c) {
-            const float prob = toProbability(at(4 + c, i));
-            if (prob > best_score) {
-                best_score = prob;
+            const float raw = at(4 + c, i);
+            if (raw > best_raw) {
+                best_raw = raw;
                 best_class = c;
             }
         }
-        if (best_score < conf_thresh) {
+        if (!rawPassesScoreThreshold(best_raw, conf_thresh)) {
             continue;
         }
+        const float best_score = toProbability(best_raw);
 
         const float in_w = static_cast<float>(in.width);
         const float in_h = static_cast<float>(in.height);

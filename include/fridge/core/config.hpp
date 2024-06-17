@@ -27,7 +27,10 @@ struct AppConfig {
     bool detect_roi_crop = true;
     float detect_center_y_min = 0.40f;
     int detect_max_width = 640;
+    /** eco | balanced | high — overrides detect_max_width on load / HTTP switch. */
+    std::string detect_quality_preset = "balanced";
     bool rknn_letterbox = true;
+    bool rknn_rga_preprocess = true;
     bool rknn_input_rgb = true;
     std::string rknn_output_layout = "ch-major";
     std::string rknn_bbox_format = "auto";
@@ -39,6 +42,8 @@ struct AppConfig {
     int infer_stride_active = 3;
     int infer_stride_idle = 8;
     int infer_stride_track = 5;
+    /** RKNN every N frames while hand is inside ROI / FSM interaction (overrides track stride). */
+    int infer_stride_inside = 1;
     int infer_backoff_after = 30;
     float roi_motion_threshold = 20.f;
     float motion_wakeup_threshold = 0.01f;
@@ -47,7 +52,7 @@ struct AppConfig {
     bool infer_motion_gated = false;
     int rknn_state_limit = 12;
     int rknn_show_limit = 14;
-    int rknn_lost_limit = 20;
+    int rknn_lost_limit = 10;
     float track_smooth_alpha = 0.35f;
     std::string visual_tracker = "lk";
     int visual_fail_limit = 15;
@@ -65,13 +70,15 @@ struct AppConfig {
     int decode_debug_interval = 30;
     int decode_debug_top_n = 5;
     bool draw_raw_decode_only = false;
-    int track_hold_frames = 60;
+    int track_hold_frames = 25;
     int track_min_display_frames = 1;
     /** Min RKNN score to spawn a new hand track (reduces false positives). */
     float track_spawn_min_score = 0.48f;
+    /** Below this IoU vs prediction, RKNN box replaces EMA-smoothed track (corrects drift). */
+    float track_rknn_snap_iou = 0.40f;
     /** Use Kalman prediction (not history-only) for det-to-track association. */
     bool track_kalman_assoc = true;
-    int track_max_missed_frames = 120;
+    int track_max_missed_frames = 45;
     float track_iou_thresh = 0.18f;
     float track_center_match_thresh = 0.65f;
     int max_display_hands = 3;
@@ -110,12 +117,42 @@ struct AppConfig {
     bool stream_readable_hud = true;
 
     bool invert_y_axis = false;
-    // hand_fridge 交互区（归一化 0~1，青色矩形）
+    // Legacy cyan rect; kept in sync with detect_roi when only roi_inner_* is set in JSON.
     float roi_inner_x_min = 0.16f;
     float roi_inner_x_max = 0.96f;
-    float roi_inner_y_min = 0.34f;
-    float roi_inner_y_max = 0.99f;
-    float roi_outer_y_max = 0.35f;
+    float roi_inner_y_min = 0.42f;
+    float roi_inner_y_max = 0.92f;
+    float roi_outer_y_max = 0.44f;
+    /** Broad hand-detection crop/filter area (normalized 0..1). */
+    float detect_roi_x_min = 0.16f;
+    float detect_roi_x_max = 0.96f;
+    float detect_roi_y_min = 0.34f;
+    float detect_roi_y_max = 0.99f;
+    /** Narrow band at fridge door opening — HandApproach target. */
+    float entry_boundary_x_min = 0.20f;
+    float entry_boundary_x_max = 0.90f;
+    float entry_boundary_y_min = 0.34f;
+    float entry_boundary_y_max = 0.44f;
+    /** True fridge interior — hand_enter / HandInsideTracking. */
+    float inside_roi_x_min = 0.24f;
+    float inside_roi_x_max = 0.86f;
+    float inside_roi_y_min = 0.46f;
+    float inside_roi_y_max = 0.90f;
+    /** Min normalized inward cy delta (approach→inside) before hand_enter. */
+    float fsm_cross_inward_dy_min = 0.02f;
+    /** Item RKNN tile crop / non-tile prep (independent of hand detect_roi). */
+    float item_roi_x_min = 0.18f;
+    float item_roi_x_max = 0.92f;
+    float item_roi_y_min = 0.38f;
+    float item_roi_y_max = 0.95f;
+    float item_roi_margin = 0.08f;
+    bool item_detect_roi_crop = true;
+    /** Closed-door inventory baseline: only items overlapping this region count. */
+    float inventory_roi_x_min = 0.26f;
+    float inventory_roi_x_max = 0.82f;
+    float inventory_roi_y_min = 0.48f;
+    float inventory_roi_y_max = 0.88f;
+    float inventory_roi_overlap_min = 0.25f;
     int min_track_frames = 6;
     int dwell_frames = 10;
     int track_stable_min_age = 3;
@@ -125,6 +162,17 @@ struct AppConfig {
     int fsm_enter_inside_frames = 5;
     int fsm_exit_outside_frames = 5;
     int fsm_dwell_inside_frames = 8;
+    /** hand_enter requires consecutive RKNN-confirmed frames (rknn_missed==0), not tracker-only. */
+    bool fsm_require_rknn_confirm = true;
+    int fsm_enter_min_rknn_hits = 3;
+    /** ROI motion below this is treated as static scene (cup/background false positives). */
+    float fsm_static_roi_motion_max = 0.02f;
+    /** Min box motion overlap when ROI is static; static boxes without this cannot enter/stay. */
+    float fsm_static_box_motion_min = 0.05f;
+    /** Inside tracking: static + rknn_missed>=this accelerates exit. */
+    int fsm_static_exit_rknn_miss = 2;
+    /** Consecutive static low-motion frames before forced outside sample in HandInsideTracking. */
+    int fsm_static_low_motion_frames = 8;
     float gesture_confidence = 0.55f;
     int event_cooldown_ms = 1500;
     bool require_hand_leave = false;
@@ -150,11 +198,11 @@ struct AppConfig {
     int session_item_confirm_ms = 500;
     int session_item_scan_delay_ms = 400;
     bool item_detector_enabled = true;
-    std::string item_model_path = "models/best_wuping_rk3566.rknn";
+    std::string item_model_path = "models/new_box_best_rk3566.rknn";
     float item_conf_threshold = 0.35f;
     float item_nms_threshold = 0.45f;
     /** YOLO data.yaml (names: [...]) or one-class-name-per-line text file. */
-    std::string item_class_names_path = "config/wuping_data.yaml";
+    std::string item_class_names_path = "config/new_box_data.yaml";
     int item_max_detections = 24;
     std::string item_rknn_output_layout = "ch-major";
     std::string item_rknn_bbox_format = "cxcywh";
@@ -199,6 +247,13 @@ struct AppConfig {
     /** Item RKNN while hand is in ROI during open-door session (after 1s open scan). */
     bool item_infer_during_hand_session = true;
     int item_hand_infer_stride = 3;
+    /** 2025-style cascade: boost item infer only when hand inside + near_hand_streak. */
+    bool item_cascade_infer_enabled = true;
+    int item_cascade_near_hand_streak_min = 2;
+    int item_cascade_active_stride = 1;
+    int item_cascade_idle_stride = 6;
+    /** Pause item tile RKNN while hand FSM is approach/inside/leaving (frees NPU for hand). */
+    bool item_defer_during_hand_inside = true;
     /** Count-based diff for hand before/after snapshots (less false removal from occlusion). */
     bool item_hand_diff_use_iou = false;
     /** Multi-frame item-on-hand at hand enter / leave (lifecycle). */

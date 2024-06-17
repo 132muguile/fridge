@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run best_wuping_rk3566.rknn once and print raw class_id histogram."""
+"""Run new_box_best_rk3566.rknn once and print raw class_id histogram."""
 import ctypes
 import sys
 from pathlib import Path
@@ -58,7 +58,7 @@ def decode_yolo(out, nc, nb, conf=0.25):
 
 
 def main():
-    model = Path(sys.argv[1] if len(sys.argv) > 1 else "models/best_wuping_rk3566.rknn")
+    model = Path(sys.argv[1] if len(sys.argv) > 1 else "models/new_box_best_rk3566.rknn")
     image = Path(sys.argv[2] if len(sys.argv) > 2 else "logs/detect_submit.ppm")
     data = model.read_bytes()
     ctx = ctypes.c_uint64(0)

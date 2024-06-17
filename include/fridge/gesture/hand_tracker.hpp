@@ -30,20 +30,25 @@ struct HandTrack {
     int inner_streak = 0;
     bool saw_outer = false;
     bool saw_inner = false;
+    bool saw_boundary = false;
 };
 
 class HandTracker {
 public:
     HandTracker(int max_missed_frames, float iou_match_thresh, float center_match_thresh,
-                float roi_x_min, float roi_x_max, float roi_y_min, float roi_y_max,
-                float roi_margin, float roi_overlap_min, bool require_roi_for_track,
-                float roi_inside_overlap, float roi_outside_overlap, int zone_enter_frames,
+                float detect_x_min, float detect_x_max, float detect_y_min, float detect_y_max,
+                float boundary_x_min, float boundary_x_max, float boundary_y_min,
+                float boundary_y_max, float inside_x_min, float inside_x_max, float inside_y_min,
+                float inside_y_max, float roi_margin, float roi_overlap_min,
+                bool require_roi_for_track, float roi_inside_overlap, float roi_outside_overlap,
+                int zone_enter_frames,
                 int zone_exit_frames, float smooth_alpha, int hold_frames, int min_display_frames,
                 const std::string& visual_tracker = "corr", int visual_fail_limit = 15,
                 int rknn_state_limit = 12, int rknn_show_limit = 20, int rknn_lost_limit = 30,
-                float low_max_area_growth = 1.35f, float track_display_max_width_ratio = 0.32f,
+                float low_max_area_growth = 1.35f,                 float track_display_max_width_ratio = 0.32f,
                 float track_display_max_height_ratio = 0.38f, bool track_debug_log = false,
-                float spawn_min_score = 0.48f, bool kalman_assoc = true);
+                float spawn_min_score = 0.48f, float rknn_snap_iou_thresh = 0.40f,
+                bool kalman_assoc = true);
 
     static bool isGestureTrusted(const HandTrack& track, int rknn_state_limit);
 
@@ -80,7 +85,8 @@ private:
         int visual_fail = 0;
     };
 
-    void updateZone(HandTrack& track, float roi_overlap_frac, bool center_in_roi);
+    void updateZone(HandTrack& track, const Rect2f& box, int frame_w, int frame_h);
+    HandZone measureZone(const Rect2f& box, int frame_w, int frame_h) const;
     void clampTrackBoxSize(HandTrack& track, int frame_w, int frame_h) const;
     void smoothBox(HandTrack& track, const Rect2f& measured);
     static float matchScore(const Rect2f& pred, const Rect2f& det, float iou_thresh,
@@ -89,7 +95,7 @@ private:
     static float centerDistanceNorm(const Rect2f& a, const Rect2f& b);
     bool isNearAnyTrack(const Rect2f& det, int frame_w, int frame_h) const;
     void applyMeasurement(HandTrack& track, const Rect2f& box, float score, TrackQuality quality,
-                          int frame_w, int frame_h, bool update_zone = true);
+                          int frame_w, int frame_h, bool update_zone = true, bool snap_box = false);
     void initVisualTracker(TrackEntry& entry, const cv::Mat& frame_bgr, const Rect2f& box,
                            int frame_w, int frame_h) const;
     bool updateVisualTracker(TrackEntry& entry, const cv::Mat& frame_bgr, const cv::Mat& gray,
@@ -121,10 +127,18 @@ private:
     float iou_match_thresh_;
     float center_match_thresh_;
     float smooth_alpha_;
-    float roi_x_min_ = 0.f;
-    float roi_x_max_ = 1.f;
-    float roi_y_min_ = 0.f;
-    float roi_y_max_ = 1.f;
+    float detect_x_min_ = 0.f;
+    float detect_x_max_ = 1.f;
+    float detect_y_min_ = 0.f;
+    float detect_y_max_ = 1.f;
+    float boundary_x_min_ = 0.f;
+    float boundary_x_max_ = 1.f;
+    float boundary_y_min_ = 0.f;
+    float boundary_y_max_ = 1.f;
+    float inside_x_min_ = 0.f;
+    float inside_x_max_ = 1.f;
+    float inside_y_min_ = 0.f;
+    float inside_y_max_ = 1.f;
     float roi_margin_ = 0.10f;
     float roi_overlap_min_ = 0.20f;
     float roi_inside_overlap_ = 0.30f;
@@ -134,6 +148,7 @@ private:
     bool require_roi_for_track_ = false;
     bool track_debug_log_ = false;
     float spawn_min_score_ = 0.48f;
+    float rknn_snap_iou_thresh_ = 0.40f;
     bool kalman_assoc_ = true;
     int outside_roi_miss_limit_ = 4;
     int last_frame_w_ = 0;

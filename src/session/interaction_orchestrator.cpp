@@ -50,24 +50,27 @@ void InteractionOrchestrator::onGestureCandidate(const FridgeEvent& candidate) {
     pending_candidate_ = toCandidateInfo(candidate);
 }
 
-void InteractionOrchestrator::onHandEnter(int64_t timestamp_ms, const Rect2f& hand_box) {
+void InteractionOrchestrator::onHandEnter(int64_t timestamp_ms, const Rect2f& hand_box,
+                                          int hand_track_id) {
     (void)timestamp_ms;
-    hand_held_.onHandEnter(hand_box);
+    hand_held_.onHandEnter(hand_box, hand_track_id);
     object_tracker_.reset();
     if (cfg_.item_infer_during_hand_session || !cfg_.item_timed_scan_enabled) {
         requestBeforeSnapshot();
     }
 }
 
-void InteractionOrchestrator::onHandLeave(int64_t timestamp_ms, const Rect2f& hand_box) {
+void InteractionOrchestrator::onHandLeave(int64_t timestamp_ms, const Rect2f& hand_box,
+                                           int hand_track_id) {
     (void)timestamp_ms;
-    hand_held_.onHandLeave(hand_box);
+    hand_held_.onHandLeave(hand_box, hand_track_id);
     const int delay = std::max(kMinSnapshotDelayMs, cfg_.session_item_after_delay_ms);
     after_due_ms_ = timestamp_ms + delay;
     after_scheduled_ = true;
 }
 
 void InteractionOrchestrator::onHandHeldFrame(int64_t timestamp_ms, const Rect2f& hand_box,
+                                              int hand_track_id,
                                               const std::vector<ItemDetection>& items, int frame_w,
                                               int frame_h) {
     if (!cfg_.hand_held_infer_enabled) {
@@ -75,7 +78,7 @@ void InteractionOrchestrator::onHandHeldFrame(int64_t timestamp_ms, const Rect2f
     }
     hand_held_.pushFrame(hand_box, items);
     hand_held_.tick(timestamp_ms);
-    object_tracker_.update(items, hand_box, frame_w, frame_h);
+    object_tracker_.update(items, hand_box, hand_track_id, frame_w, frame_h);
     tryFuseIfReady();
 }
 
@@ -194,9 +197,17 @@ void InteractionOrchestrator::tryFuseAfterCandidate(int64_t timestamp_ms) {
     if (hand_held_.ready()) {
         record.hand_held = hand_held_.evidence();
         fin.hand_held = record.hand_held;
+        record.active_hand_id = hand_held_.evidence().hand_track_id;
+        record.hand_held_enter_samples = hand_held_.enterSamples();
+        record.hand_held_leave_samples = hand_held_.leaveSamples();
     }
     record.object_trajectory = object_tracker_.summarize();
     fin.object_trajectory = record.object_trajectory;
+
+    const FusionScores scores = computeFusionScores(fin);
+    record.fusion_put_score = scores.put;
+    record.fusion_take_score = scores.take;
+
     record.confirmed = fuseInteraction(fin);
 
     if (record.confirmed) {

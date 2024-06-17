@@ -1,8 +1,13 @@
 #include "fridge/vision/async_hand_detector.hpp"
 
+#include "fridge/core/spsc_ring_buffer.hpp"
+#include "fridge/runtime/postprocess_executor.hpp"
+#include "fridge/runtime/preprocess_executor.hpp"
 #include "fridge/vision/hand_detector.hpp"
 
+#include <future>
 #include <iostream>
+#include <memory>
 
 namespace fridge {
 
@@ -11,6 +16,8 @@ AsyncHandDetector::~AsyncHandDetector() { stop(); }
 bool AsyncHandDetector::start(const AppConfig& cfg) {
     stop();
     cfg_ = cfg;
+    PreprocessExecutor::instance().start();
+    PostprocessExecutor::instance().start();
     detector_ = std::make_unique<HandDetector>(cfg_);
     if (!detector_->init()) {
         detector_.reset();
@@ -18,7 +25,7 @@ bool AsyncHandDetector::start(const AppConfig& cfg) {
     }
     running_ = true;
     worker_ = std::thread(&AsyncHandDetector::workerLoop, this);
-    std::cout << "[AsyncHandDetector] worker started (latest-frame only)\n";
+    std::cout << "[AsyncHandDetector] pipeline worker started (ring -> preprocess -> NPU -> postprocess)\n";
     return true;
 }
 
@@ -26,7 +33,7 @@ void AsyncHandDetector::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         running_ = false;
-        pending_ready_ = false;
+        frame_ring_.clear();
     }
     cv_.notify_all();
     if (worker_.joinable()) {
@@ -39,18 +46,20 @@ void AsyncHandDetector::submitDetectFrame(cv::Mat detect_bgr, const DetectFrameP
     if (detect_bgr.empty()) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    pending_frame_ = std::move(detect_bgr);
-    pending_prep_ = prep;
-    pending_prep_.bgr.release();  // frame in pending_frame_; keep detect_w/h/to_map_* for consume
-    pending_ready_ = true;
+    HandFrameSlot slot;
+    slot.frame = std::move(detect_bgr);
+    slot.prep = prep;
+    slot.prep.bgr.release();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        frame_ring_.push(std::move(slot));
+    }
     cv_.notify_one();
 }
 
 void AsyncHandDetector::clearPending() {
     std::lock_guard<std::mutex> lock(mutex_);
-    pending_ready_ = false;
-    pending_frame_.release();
+    frame_ring_.clear();
 }
 
 bool AsyncHandDetector::consumeIfNew(HandDetectResult& out, DetectFramePrep& prep, uint64_t& seq) {
@@ -71,32 +80,64 @@ bool AsyncHandDetector::isRunning() const { return running_; }
 
 void AsyncHandDetector::workerLoop() {
     while (true) {
-        cv::Mat frame;
-        DetectFramePrep prep;
+        HandFrameSlot slot;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this] { return pending_ready_ || !running_; });
-            if (!running_ && !pending_ready_) {
+            cv_.wait(lock, [this] { return !frame_ring_.empty() || !running_; });
+            if (!running_ && frame_ring_.empty()) {
                 break;
             }
-            frame = std::move(pending_frame_);
-            prep = pending_prep_;
-            pending_ready_ = false;
+            if (!frame_ring_.popLatest(slot)) {
+                continue;
+            }
         }
 
-        if (frame.empty() || !detector_) {
+        if (slot.frame.empty() || !detector_) {
             continue;
         }
 
-        HandDetectResult result = detector_->detect(frame);
+        HandDetector* det = detector_.get();
+        const uint64_t job_seq = ++decode_job_seq_;
 
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            latest_result_ = std::move(result);
-            latest_prep_ = prep;
-            ++result_seq_;
-        }
-        infer_count_.fetch_add(1);
+        PreprocessExecutor::instance().submit(
+            PreprocessExecutor::Priority::Hand,
+            [this, det, slot = std::move(slot), job_seq]() mutable {
+                if (!PostprocessExecutor::instance().isRunning()) {
+                    return;
+                }
+
+                RknnPreprocessResult rknn_prep;
+                LetterboxMeta letterbox;
+                if (!det->preprocessFrame(slot.frame, rknn_prep, letterbox)) {
+                    return;
+                }
+
+                auto output = std::make_shared<InferOutput>();
+                auto npu_future = std::make_shared<std::future<bool>>(
+                    det->runNpuAsync(rknn_prep, letterbox, *output));
+                const int cols = slot.frame.cols;
+                const int rows = slot.frame.rows;
+                const DetectFramePrep prep = slot.prep;
+
+                PostprocessExecutor::instance().submit(
+                    [this, det, output, npu_future, prep, cols, rows, job_seq]() mutable {
+                        if (!npu_future->valid() || !npu_future->get()) {
+                            return;
+                        }
+                        HandDetectResult result = det->decodeOutput(std::move(*output), cols, rows);
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        if (job_seq < published_decode_seq_) {
+                            return;
+                        }
+                        published_decode_seq_ = job_seq;
+                        latest_result_ = std::move(result);
+                        latest_prep_ = prep;
+                        ++result_seq_;
+                    });
+
+                infer_count_.fetch_add(1);
+            },
+            true);
     }
 }
 

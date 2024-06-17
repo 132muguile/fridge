@@ -16,7 +16,11 @@ struct LetterboxMeta {
 };
 
 struct InferOutput {
+    /** Legacy float32 view; empty when raw FP16/INT8 path is used. */
     std::vector<float> tensor;
+    /** Raw RKNN output bytes (FP16 / INT8 / UINT8). */
+    std::vector<uint8_t> raw;
+    OutputTensorDesc output_desc{};
     InputShape input{};
     YoloV8OutputDesc yolo{};
     LetterboxMeta letterbox{};

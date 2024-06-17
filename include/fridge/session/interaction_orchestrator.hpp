@@ -27,9 +27,9 @@ public:
     void onSessionStart(int session_id, int64_t timestamp_ms);
     void onSessionEnd(int session_id, int64_t timestamp_ms);
     void onGestureCandidate(const FridgeEvent& candidate);
-    void onHandEnter(int64_t timestamp_ms, const Rect2f& hand_box);
-    void onHandLeave(int64_t timestamp_ms, const Rect2f& hand_box);
-    void onHandHeldFrame(int64_t timestamp_ms, const Rect2f& hand_box,
+    void onHandEnter(int64_t timestamp_ms, const Rect2f& hand_box, int hand_track_id);
+    void onHandLeave(int64_t timestamp_ms, const Rect2f& hand_box, int hand_track_id);
+    void onHandHeldFrame(int64_t timestamp_ms, const Rect2f& hand_box, int hand_track_id,
                          const std::vector<ItemDetection>& items, int frame_w, int frame_h);
 
     void requestBeforeSnapshot();
@@ -50,6 +50,7 @@ public:
                          const std::vector<ItemDetection>& open_probe);
 
     const std::vector<ItemDetection>& displayItems() const { return display_items_; }
+    int sessionNearHandStreak() const { return object_tracker_.maxNearHandStreak(); }
 
 private:
     enum class SnapshotTag {

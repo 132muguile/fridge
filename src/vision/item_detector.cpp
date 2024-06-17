@@ -4,7 +4,11 @@
 #include <fstream>
 #include <iostream>
 
+#include "fridge/runtime/npu_executor.hpp"
 #include "fridge/runtime/rknn/rknn_engine.hpp"
+#include "fridge/runtime/rknn_preprocess.hpp"
+
+#include <future>
 #include "fridge/vision/item_tile_infer.hpp"
 #include "fridge/vision/rknn_layout_utils.hpp"
 #include "fridge/vision/yolo_v8_decoder.hpp"
@@ -118,7 +122,7 @@ bool ItemDetector::init(const AppConfig& cfg) {
         return false;
     }
 
-    engine_ = createRknnEngine(cfg.item_model_path, cfg_);
+    engine_ = createRknnEngine(cfg.item_model_path, cfg_, NpuExecutor::Priority::Item);
     ready_ = engine_ && engine_->init();
     if (ready_) {
         const auto shape = engine_->inputShape();
@@ -136,7 +140,7 @@ bool ItemDetector::init(const AppConfig& cfg) {
         if (model_nc > 0 && static_cast<int>(class_names_.size()) != model_nc) {
             std::cerr << "[ItemDetector] WARNING: label file has " << class_names_.size()
                       << " names but model has " << model_nc
-                      << " classes — fix item_class_names_path (e.g. config/wuping_data.yaml)\n";
+                      << " classes — fix item_class_names_path (e.g. config/new_box_data.yaml)\n";
         }
     } else {
         std::cerr << "[ItemDetector] init failed for " << cfg.item_model_path << "\n";
@@ -156,18 +160,51 @@ std::vector<ItemDetection> ItemDetector::detect(const cv::Mat& bgr) {
     return detectOnMat(bgr, true);
 }
 
-std::vector<ItemDetection> ItemDetector::detectOnMat(const cv::Mat& bgr, bool count_infer) {
+bool ItemDetector::runInfer(const cv::Mat& bgr, InferOutput& output) {
+    if (!enabled_ || !ready_ || bgr.empty()) {
+        return false;
+    }
+    RknnPreprocessResult prep;
+    LetterboxMeta letterbox;
+    if (!preprocessFrame(bgr, prep, letterbox)) {
+        return false;
+    }
+    auto* eng = dynamic_cast<RknnEngine*>(engine_.get());
+    return eng && eng->runNpu(prep, letterbox, output);
+}
+
+bool ItemDetector::preprocessFrame(const cv::Mat& bgr, RknnPreprocessResult& prep,
+                                   LetterboxMeta& letterbox) {
+    if (!enabled_ || !ready_ || bgr.empty()) {
+        return false;
+    }
+    auto* eng = dynamic_cast<RknnEngine*>(engine_.get());
+    return eng && eng->preprocess(bgr, prep, letterbox);
+}
+
+std::future<bool> ItemDetector::runNpuAsync(const RknnPreprocessResult& prep,
+                                            const LetterboxMeta& letterbox, InferOutput& output) {
+    std::promise<bool> broken;
+    broken.set_value(false);
+    if (!enabled_ || !ready_) {
+        return broken.get_future();
+    }
+    auto* eng = dynamic_cast<RknnEngine*>(engine_.get());
+    if (!eng) {
+        return broken.get_future();
+    }
+    return eng->runNpuAsync(prep, letterbox, output);
+}
+
+std::vector<ItemDetection> ItemDetector::decodeOutput(InferOutput output, int cols, int rows,
+                                                       bool count_infer) {
     last_det_count_ = 0;
     last_max_score_ = 0.f;
-    if (!enabled_ || !ready_ || bgr.empty()) {
+    if (!enabled_ || !ready_) {
         return {};
     }
 
-    InferOutput output;
-    if (!engine_->run(bgr, output)) {
-        std::cerr << "[ItemDetector] inference failed infer#" << (infer_count_ + 1) << "\n";
-        return {};
-    }
+    std::lock_guard<std::mutex> lock(mutex_);
 
     applyRknnOutputLayout(output, cfg_.item_rknn_output_layout, output.yolo.box_major_layout,
                           "ItemDetector", RknnModelLayoutFallback::FromTensor);
@@ -195,7 +232,7 @@ std::vector<ItemDetection> ItemDetector::detectOnMat(const cv::Mat& bgr, bool co
 
     const float max_area = std::min(cfg_.yolo_max_area_ratio, cfg_.box_max_area_ratio);
     const int min_box_px = cfg_.item_min_box_px > 0 ? cfg_.item_min_box_px : cfg_.yolo_min_box_px;
-    const auto dets = decoder_.decode(output, bgr.cols, bgr.rows, cfg_.item_conf_threshold,
+    const auto dets = decoder_.decode(output, cols, rows, cfg_.item_conf_threshold,
                                       cfg_.item_nms_threshold, min_box_px,
                                       cfg_.yolo_min_area_ratio, max_area, cfg_.item_rknn_bbox_format,
                                       cfg_.item_max_detections);
@@ -222,25 +259,74 @@ std::vector<ItemDetection> ItemDetector::detectOnMat(const cv::Mat& bgr, bool co
     return items;
 }
 
-std::vector<ItemDetection> ItemDetector::detectTiled(const cv::Mat& full_bgr) {
-    last_det_count_ = 0;
-    last_max_score_ = 0.f;
-    if (!enabled_ || !ready_ || full_bgr.empty()) {
+std::vector<ItemDetection> ItemDetector::detectOnMat(const cv::Mat& bgr, bool count_infer) {
+    if (!enabled_ || !ready_ || bgr.empty()) {
         return {};
+    }
+    InferOutput output;
+    if (!runInfer(bgr, output)) {
+        std::cerr << "[ItemDetector] inference failed infer#" << (infer_count_ + 1) << "\n";
+        return {};
+    }
+    return decodeOutput(std::move(output), bgr.cols, bgr.rows, count_infer);
+}
+
+bool ItemDetector::beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& batch) {
+    batch = {};
+    if (!enabled_ || !ready_ || full_bgr.empty()) {
+        return false;
+    }
+
+    auto* eng = dynamic_cast<RknnEngine*>(engine_.get());
+    if (!eng) {
+        return false;
     }
 
     const auto tiles = buildItemRoiTiles(full_bgr, cfg_);
     if (tiles.empty()) {
+        return false;
+    }
+
+    batch.full_w = full_bgr.cols;
+    batch.full_h = full_bgr.rows;
+    batch.stages.reserve(tiles.size());
+    for (const ItemTile& tile : tiles) {
+        batch.stages.emplace_back();
+        TiledInferStage& stage = batch.stages.back();
+        stage.tile = tile;
+        RknnPreprocessResult prep;
+        LetterboxMeta letterbox;
+        if (!eng->preprocess(stage.tile.bgr, prep, letterbox)) {
+            batch.stages.pop_back();
+            continue;
+        }
+        // output must live in batch.stages before runNpuAsync stores its address in the NPU queue.
+        stage.npu_future = eng->runNpuAsync(prep, letterbox, stage.output);
+    }
+    return !batch.stages.empty();
+}
+
+std::vector<ItemDetection> ItemDetector::finishTiledDecode(TiledInferBatch& batch,
+                                                             bool count_infer) {
+    last_det_count_ = 0;
+    last_max_score_ = 0.f;
+    if (batch.stages.empty()) {
         return {};
     }
 
     std::vector<ItemDetection> merged;
-    merged.reserve(static_cast<size_t>(cfg_.item_max_detections) * tiles.size());
+    merged.reserve(static_cast<size_t>(cfg_.item_max_detections) * batch.stages.size());
     float batch_max = 0.f;
-    for (const ItemTile& tile : tiles) {
-        std::vector<ItemDetection> part = detectOnMat(tile.bgr, false);
+    int tiles_ok = 0;
+    for (TiledInferStage& stage : batch.stages) {
+        if (!stage.npu_future.valid() || !stage.npu_future.get()) {
+            continue;
+        }
+        ++tiles_ok;
+        auto part = decodeOutput(std::move(stage.output), stage.tile.bgr.cols, stage.tile.bgr.rows,
+                                 false);
         batch_max = std::max(batch_max, last_max_score_);
-        mapItemDetectionsToFullFrame(part, tile.prep, full_bgr.cols, full_bgr.rows);
+        mapItemDetectionsToFullFrame(part, stage.tile.prep, batch.full_w, batch.full_h);
         merged.insert(merged.end(), part.begin(), part.end());
     }
 
@@ -251,18 +337,28 @@ std::vector<ItemDetection> ItemDetector::detectTiled(const cv::Mat& full_bgr) {
         merged.resize(static_cast<size_t>(cfg_.item_max_detections));
     }
 
-    ++infer_count_;
-    last_max_score_ = batch_max;
-    last_det_count_ = static_cast<int>(merged.size());
-
-    if (infer_count_ <= 5 || infer_count_ % 15 == 0) {
-        std::cout << "[ItemDetector] tiled " << cfg_.item_tile_cols << "x" << cfg_.item_tile_rows
-                  << " overlap=" << cfg_.item_tile_overlap << " tiles=" << tiles.size()
-                  << " batch#" << infer_count_ << " max=" << last_max_score_
-                  << " dets=" << last_det_count_ << "\n";
+    if (count_infer) {
+        ++infer_count_;
+        if (infer_count_ <= 5 || infer_count_ % 15 == 0) {
+            std::cout << "[ItemDetector] tiled " << cfg_.item_tile_cols << "x" << cfg_.item_tile_rows
+                      << " overlap=" << cfg_.item_tile_overlap << " tiles=" << batch.stages.size()
+                      << " npu_ok=" << tiles_ok << " queued=async batch#" << infer_count_
+                      << " max=" << batch_max << " dets=" << merged.size() << "\n";
+        }
     }
 
+    last_max_score_ = batch_max;
+    last_det_count_ = static_cast<int>(merged.size());
+    batch.stages.clear();
     return merged;
+}
+
+std::vector<ItemDetection> ItemDetector::detectTiled(const cv::Mat& full_bgr) {
+    TiledInferBatch batch;
+    if (!beginTiledInfer(full_bgr, batch)) {
+        return {};
+    }
+    return finishTiledDecode(batch, true);
 }
 
 }  // namespace fridge

@@ -12,6 +12,8 @@ include(FridgeDeps)
 # ---------------------------------------------------------------------------
 add_library(fridge_core
     src/core/config.cpp
+    src/core/detect_quality.cpp
+    src/core/track_associator.cpp
 )
 target_include_directories(fridge_core PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
@@ -21,6 +23,10 @@ target_include_directories(fridge_core PUBLIC ${CMAKE_SOURCE_DIR}/include)
 add_library(fridge_runtime
     src/runtime/rknn/rknn_model.cpp
     src/runtime/rknn/rknn_engine.cpp
+    src/runtime/npu_executor.cpp
+    src/runtime/postprocess_executor.cpp
+    src/runtime/preprocess_executor.cpp
+    src/runtime/rga_preprocess.cpp
     src/vision/debug_image_save.cpp
 )
 target_include_directories(fridge_runtime
@@ -28,6 +34,7 @@ target_include_directories(fridge_runtime
 )
 target_link_libraries(fridge_runtime PUBLIC fridge_core ${FRIDGE_OPENCV_CORE_LIBS})
 fridge_link_rknn(fridge_runtime)
+fridge_link_rga(fridge_runtime)
 
 # ---------------------------------------------------------------------------
 # Layer 3: vision (decoders + detectors, depends on runtime)
@@ -101,6 +108,7 @@ target_include_directories(fridge_inventory PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fridge_inventory PUBLIC fridge_core)
 
 add_library(fridge_session
+    src/session/hand_contact_classifier.cpp
     src/session/hand_held_infer.cpp
     src/session/hand_held_sampler.cpp
     src/session/object_interaction_tracker.cpp

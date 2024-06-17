@@ -4,6 +4,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <opencv2/core.hpp>
 #include <string>
 #include <thread>
@@ -30,6 +31,9 @@ struct HttpMjpegWebStatus {
     /** JSON array of inventory items, e.g. [{"category":"apple","quantity":2,...}] */
     std::string inventory_json = "[]";
     int pending_review = 0;
+    std::string detect_quality_preset = "balanced";
+    int detect_max_width = 0;
+    int item_detect_max_width = 0;
 };
 
 class HttpMjpegServer {
@@ -39,6 +43,9 @@ public:
     void publishFrame(const cv::Mat& bgr);
     void setWebStatus(const HttpMjpegWebStatus& status);
     void pushEventJson(const std::string& json_object);
+    /** Queue preset change; main loop applies via consumePendingQualityPreset(). */
+    std::string requestQualityPresetChange(const std::string& preset_id);
+    std::optional<std::string> consumePendingQualityPreset();
     bool isRunning() const { return running_; }
 
 private:
@@ -50,6 +57,7 @@ private:
     static std::string buildIndexHtml(int port);
     std::string statusJson() const;
     std::string eventsJson() const;
+    std::string qualityApiJson() const;
 
     std::string bind_host_ = "127.0.0.1";
     int port_ = 8080;
@@ -71,6 +79,9 @@ private:
     mutable std::mutex events_mutex_;
     std::deque<std::string> event_log_;
     static constexpr size_t kMaxEventLog = 40;
+
+    mutable std::mutex quality_mutex_;
+    std::optional<std::string> pending_quality_preset_;
 };
 
 }  // namespace fridge

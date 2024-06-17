@@ -3,34 +3,37 @@
 #include <algorithm>
 #include <iostream>
 #include <memory>
-#include <mutex>
 
+#include "fridge/runtime/rga_preprocess.hpp"
 #include "fridge/vision/debug_image_save.hpp"
-
-#include <opencv2/imgproc.hpp>
 
 namespace fridge {
 namespace {
 
 constexpr int kYoloLetterboxGray = 114;
 
-std::mutex& rknnDeviceMutex() {
-    static std::mutex m;
-    return m;
-}
-
 }  // namespace
 
-RknnEngine::RknnEngine(std::string model_path, const AppConfig& cfg)
-    : model_(std::make_unique<RknnModel>(std::move(model_path))), cfg_(cfg) {}
+RknnEngine::RknnEngine(std::string model_path, const AppConfig& cfg, NpuExecutor::Priority npu_priority)
+    : model_(std::make_unique<RknnModel>(std::move(model_path))),
+      cfg_(cfg),
+      npu_priority_(npu_priority) {}
 
-bool RknnEngine::init() { return model_->initContext(); }
+bool RknnEngine::init() {
+    NpuExecutor::instance().start();
+    if (cfg_.rknn_rga_preprocess) {
+        rgaPreprocessAvailable();
+    }
+    return model_->initContext();
+}
 
 InputShape RknnEngine::inputShape() const { return model_->inputShape(); }
 
 int RknnEngine::yoloNumClasses() const {
     return model_ ? model_->yoloOutputDesc().num_classes : 0;
 }
+
+rknn_context RknnEngine::context() const { return model_ ? model_->context() : 0; }
 
 void RknnEngine::maybeSaveInputDebug(const cv::Mat& nhwc_rgb, int infer_index) {
     const std::string& path = cfg_.rknn_input_debug_path;
@@ -44,119 +47,119 @@ void RknnEngine::maybeSaveInputDebug(const cv::Mat& nhwc_rgb, int infer_index) {
     if (saveDebugImage(path, nhwc_rgb, true)) {
         std::cout << "[RknnEngine] saved RKNN input " << nhwc_rgb.cols << "x" << nhwc_rgb.rows
                   << " rgb=" << (cfg_.rknn_input_rgb ? "on" : "off")
-                  << " letterbox=" << (cfg_.rknn_letterbox ? "on" : "stretch") << " -> " << path
-                  << "\n";
+                  << " letterbox=" << (cfg_.rknn_letterbox ? "on" : "stretch")
+                  << " rga=" << (cfg_.rknn_rga_preprocess ? "on" : "off") << " -> " << path << "\n";
     }
 }
 
-bool RknnEngine::run(const cv::Mat& bgr, InferOutput& output) {
+bool RknnEngine::preprocess(const cv::Mat& bgr, RknnPreprocessResult& prep,
+                            LetterboxMeta& letterbox) {
     if (!model_->ready() || bgr.empty()) {
         return false;
     }
 
     const InputShape in = model_->inputShape();
-    const YoloV8OutputDesc yolo = model_->yoloOutputDesc();
-    if (in.width <= 0 || in.height <= 0 || in.channels != 3 || yolo.num_boxes <= 0 ||
-        yolo.num_classes <= 0) {
+    if (in.width <= 0 || in.height <= 0 || in.channels != 3) {
         return false;
     }
 
-    cv::Mat rgb;
-    output.letterbox = {};
-    output.letterbox.source_w = bgr.cols;
-    output.letterbox.source_h = bgr.rows;
-
-    if (cfg_.rknn_letterbox) {
-        const float r = std::min(static_cast<float>(in.width) / static_cast<float>(bgr.cols),
-                                 static_cast<float>(in.height) / static_cast<float>(bgr.rows));
-        const int new_w = std::max(1, static_cast<int>(std::round(bgr.cols * r)));
-        const int new_h = std::max(1, static_cast<int>(std::round(bgr.rows * r)));
-        const int pad_x = (in.width - new_w) / 2;
-        const int pad_y = (in.height - new_h) / 2;
-
-        letterbox_buf_.create(in.height, in.width, CV_8UC3);
-        letterbox_buf_.setTo(cv::Scalar(kYoloLetterboxGray, kYoloLetterboxGray, kYoloLetterboxGray));
-        cv::Mat resized;
-        cv::resize(bgr, resized, cv::Size(new_w, new_h));
-        resized.copyTo(letterbox_buf_(cv::Rect(pad_x, pad_y, new_w, new_h)));
-
-        output.letterbox.enabled = true;
-        output.letterbox.scale = r;
-        output.letterbox.pad_x = pad_x;
-        output.letterbox.pad_y = pad_y;
-
-        if (cfg_.rknn_input_rgb) {
-            cv::cvtColor(letterbox_buf_, rgb, cv::COLOR_BGR2RGB);
-        } else {
-            rgb = letterbox_buf_;
-        }
-    } else {
-        cv::Mat resized;
-        cv::resize(bgr, resized, cv::Size(in.width, in.height));
-        if (cfg_.rknn_input_rgb) {
-            cv::cvtColor(resized, rgb, cv::COLOR_BGR2RGB);
-        } else {
-            rgb = resized;
-        }
-    }
-
-    if (!rgb.isContinuous()) {
-        rgb = rgb.clone();
-    }
-
     ++infer_index_;
-    maybeSaveInputDebug(rgb, infer_index_);
-
-    rknn_input input{};
-    input.index = 0;
-    input.type = RKNN_TENSOR_UINT8;
-    input.fmt = RKNN_TENSOR_NHWC;
-    input.size = static_cast<uint32_t>(in.width * in.height * in.channels);
-    input.buf = rgb.data;
-    input.pass_through = 0;
-
-    rknn_context ctx = model_->context();
-    {
-        std::lock_guard<std::mutex> lock(rknnDeviceMutex());
-        if (rknn_inputs_set(ctx, 1, &input) < 0) {
-            return false;
-        }
-        if (rknn_run(ctx, nullptr) < 0) {
-            return false;
-        }
-
-        rknn_output out_tensor{};
-        out_tensor.want_float = 1;
-        out_tensor.is_prealloc = 0;
-        if (rknn_outputs_get(ctx, 1, &out_tensor, nullptr) < 0) {
-            return false;
-        }
-        if (!out_tensor.buf) {
-            rknn_outputs_release(ctx, 1, &out_tensor);
-            return false;
-        }
-
-        const size_t elem_count =
-            static_cast<size_t>(yolo.num_classes + 4) * static_cast<size_t>(yolo.num_boxes);
-        const size_t out_cap = model_->outputElementCount();
-        if (elem_count == 0 || out_cap == 0 || elem_count > out_cap) {
-            std::cerr << "[RknnEngine] output size mismatch want=" << elem_count
-                      << " cap=" << out_cap << "\n";
-            rknn_outputs_release(ctx, 1, &out_tensor);
-            return false;
-        }
-        output.tensor.assign(static_cast<float*>(out_tensor.buf),
-                             static_cast<float*>(out_tensor.buf) + elem_count);
-        rknn_outputs_release(ctx, 1, &out_tensor);
+    const bool prefer_rga = cfg_.rknn_rga_preprocess;
+    bool ok = false;
+    if (cfg_.rknn_letterbox) {
+        ok = preprocessLetterboxBgr(bgr, in.width, in.height, cfg_.rknn_input_rgb, kYoloLetterboxGray,
+                                    prefer_rga, prep.nhwc, letterbox);
+    } else {
+        letterbox = {};
+        letterbox.source_w = bgr.cols;
+        letterbox.source_h = bgr.rows;
+        ok = preprocessStretchBgr(bgr, in.width, in.height, cfg_.rknn_input_rgb, prefer_rga,
+                                  prep.nhwc);
     }
-    output.input = in;
-    output.yolo = yolo;
+    if (!ok) {
+        return false;
+    }
+
+    prep.width = in.width;
+    prep.height = in.height;
+    prep.channels = in.channels;
+
+    if (!cfg_.rknn_input_debug_path.empty()) {
+        cv::Mat dbg(in.height, in.width, CV_8UC3, prep.nhwc.data());
+        maybeSaveInputDebug(dbg, infer_index_);
+    }
     return true;
 }
 
+bool RknnEngine::runNpu(const RknnPreprocessResult& prep, const LetterboxMeta& letterbox,
+                         InferOutput& output) {
+    if (!model_->ready() || prep.nhwc.empty()) {
+        return false;
+    }
+
+    const InputShape in = model_->inputShape();
+    const YoloV8OutputDesc yolo = model_->yoloOutputDesc();
+    if (yolo.num_boxes <= 0 || yolo.num_classes <= 0) {
+        return false;
+    }
+
+    const OutputTensorDesc out_desc = model_->outputTensorDesc();
+    const bool ok = NpuExecutor::instance().run(model_->context(), prep, in, yolo, out_desc,
+                                                letterbox, output, npu_priority_);
+    if (ok && infer_index_ <= 2 && out_desc.elem_type != TensorElemType::Float32) {
+        const char* type_name = "unknown";
+        switch (out_desc.elem_type) {
+            case TensorElemType::Float16:
+                type_name = "fp16";
+                break;
+            case TensorElemType::Int8:
+                type_name = "int8";
+                break;
+            case TensorElemType::Uint8:
+                type_name = "uint8";
+                break;
+            default:
+                break;
+        }
+        std::cout << "[RknnEngine] raw output path type=" << type_name
+                  << " bytes=" << output.raw.size() << " quant=" << (out_desc.is_quant ? 1 : 0)
+                  << "\n";
+    }
+    return ok;
+}
+
+std::future<bool> RknnEngine::runNpuAsync(const RknnPreprocessResult& prep,
+                                          const LetterboxMeta& letterbox, InferOutput& output) {
+    std::promise<bool> broken;
+    broken.set_value(false);
+    if (!model_->ready() || prep.nhwc.empty()) {
+        return broken.get_future();
+    }
+
+    const InputShape in = model_->inputShape();
+    const YoloV8OutputDesc yolo = model_->yoloOutputDesc();
+    if (yolo.num_boxes <= 0 || yolo.num_classes <= 0) {
+        return broken.get_future();
+    }
+
+    const OutputTensorDesc out_desc = model_->outputTensorDesc();
+    return NpuExecutor::instance().submitAsync(model_->context(), prep, in, yolo, out_desc,
+                                             letterbox, output, npu_priority_);
+}
+
+bool RknnEngine::run(const cv::Mat& bgr, InferOutput& output) {
+    RknnPreprocessResult prep;
+    LetterboxMeta letterbox;
+    if (!preprocess(bgr, prep, letterbox)) {
+        return false;
+    }
+    return runNpu(prep, letterbox, output);
+}
+
 std::unique_ptr<IInferEngine> createRknnEngine(const std::string& model_path,
-                                               const AppConfig& cfg) {
-    return std::make_unique<RknnEngine>(model_path, cfg);
+                                               const AppConfig& cfg,
+                                               NpuExecutor::Priority priority) {
+    return std::make_unique<RknnEngine>(model_path, cfg, priority);
 }
 
 }  // namespace fridge

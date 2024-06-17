@@ -98,7 +98,9 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "detect_roi_crop") parseBool(val, out.detect_roi_crop);
             else if (key == "detect_center_y_min") out.detect_center_y_min = std::stof(val);
             else if (key == "detect_max_width") out.detect_max_width = std::stoi(val);
+            else if (key == "detect_quality_preset") out.detect_quality_preset = val;
             else if (key == "rknn_letterbox") parseBool(val, out.rknn_letterbox);
+            else if (key == "rknn_rga_preprocess") parseBool(val, out.rknn_rga_preprocess);
             else if (key == "rknn_input_rgb") parseBool(val, out.rknn_input_rgb);
             else if (key == "rknn_output_layout") out.rknn_output_layout = val;
             else if (key == "rknn_bbox_format") out.rknn_bbox_format = val;
@@ -115,6 +117,7 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "infer_stride_active") out.infer_stride_active = std::stoi(val);
             else if (key == "infer_stride_idle") out.infer_stride_idle = std::stoi(val);
             else if (key == "infer_stride_track") out.infer_stride_track = std::stoi(val);
+            else if (key == "infer_stride_inside") out.infer_stride_inside = std::stoi(val);
             else if (key == "infer_backoff_after") out.infer_backoff_after = std::stoi(val);
             else if (key == "roi_motion_threshold") out.roi_motion_threshold = std::stof(val);
             else if (key == "motion_wakeup_threshold") out.motion_wakeup_threshold = std::stof(val);
@@ -144,6 +147,7 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "track_hold_frames") out.track_hold_frames = std::stoi(val);
             else if (key == "track_min_display_frames") out.track_min_display_frames = std::stoi(val);
             else if (key == "track_spawn_min_score") out.track_spawn_min_score = std::stof(val);
+            else if (key == "track_rknn_snap_iou") out.track_rknn_snap_iou = std::stof(val);
             else if (key == "track_kalman_assoc") parseBool(val, out.track_kalman_assoc);
             else if (key == "track_max_missed_frames") out.track_max_missed_frames = std::stoi(val);
             else if (key == "track_iou_thresh") out.track_iou_thresh = std::stof(val);
@@ -186,10 +190,43 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             }
             else if (key == "skip_frames") out.skip_frames = std::stoi(val);
             else if (key == "invert_y_axis") parseBool(val, out.invert_y_axis);
-            else if (key == "roi_inner_x_min") out.roi_inner_x_min = std::stof(val);
-            else if (key == "roi_inner_x_max") out.roi_inner_x_max = std::stof(val);
-            else if (key == "roi_inner_y_min") out.roi_inner_y_min = std::stof(val);
-            else if (key == "roi_inner_y_max") out.roi_inner_y_max = std::stof(val);
+            else if (key == "roi_inner_x_min") {
+                out.roi_inner_x_min = std::stof(val);
+                out.detect_roi_x_min = out.roi_inner_x_min;
+            } else if (key == "roi_inner_x_max") {
+                out.roi_inner_x_max = std::stof(val);
+                out.detect_roi_x_max = out.roi_inner_x_max;
+            } else if (key == "roi_inner_y_min") {
+                out.roi_inner_y_min = std::stof(val);
+                out.detect_roi_y_min = out.roi_inner_y_min;
+            } else if (key == "roi_inner_y_max") {
+                out.roi_inner_y_max = std::stof(val);
+                out.detect_roi_y_max = out.roi_inner_y_max;
+            } else if (key == "detect_roi_x_min") out.detect_roi_x_min = std::stof(val);
+            else if (key == "detect_roi_x_max") out.detect_roi_x_max = std::stof(val);
+            else if (key == "detect_roi_y_min") out.detect_roi_y_min = std::stof(val);
+            else if (key == "detect_roi_y_max") out.detect_roi_y_max = std::stof(val);
+            else if (key == "entry_boundary_x_min") out.entry_boundary_x_min = std::stof(val);
+            else if (key == "entry_boundary_x_max") out.entry_boundary_x_max = std::stof(val);
+            else if (key == "entry_boundary_y_min") out.entry_boundary_y_min = std::stof(val);
+            else if (key == "entry_boundary_y_max") out.entry_boundary_y_max = std::stof(val);
+            else if (key == "inside_roi_x_min") out.inside_roi_x_min = std::stof(val);
+            else if (key == "inside_roi_x_max") out.inside_roi_x_max = std::stof(val);
+            else if (key == "inside_roi_y_min") out.inside_roi_y_min = std::stof(val);
+            else if (key == "inside_roi_y_max") out.inside_roi_y_max = std::stof(val);
+            else if (key == "fsm_cross_inward_dy_min") out.fsm_cross_inward_dy_min = std::stof(val);
+            else if (key == "item_roi_x_min") out.item_roi_x_min = std::stof(val);
+            else if (key == "item_roi_x_max") out.item_roi_x_max = std::stof(val);
+            else if (key == "item_roi_y_min") out.item_roi_y_min = std::stof(val);
+            else if (key == "item_roi_y_max") out.item_roi_y_max = std::stof(val);
+            else if (key == "item_roi_margin") out.item_roi_margin = std::stof(val);
+            else if (key == "item_detect_roi_crop") parseBool(val, out.item_detect_roi_crop);
+            else if (key == "inventory_roi_x_min") out.inventory_roi_x_min = std::stof(val);
+            else if (key == "inventory_roi_x_max") out.inventory_roi_x_max = std::stof(val);
+            else if (key == "inventory_roi_y_min") out.inventory_roi_y_min = std::stof(val);
+            else if (key == "inventory_roi_y_max") out.inventory_roi_y_max = std::stof(val);
+            else if (key == "inventory_roi_overlap_min")
+                out.inventory_roi_overlap_min = std::stof(val);
             else if (key == "roi_outer_y_max") out.roi_outer_y_max = std::stof(val);
             else if (key == "min_track_frames") out.min_track_frames = std::stoi(val);
             else if (key == "dwell_frames") {
@@ -203,6 +240,16 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "fsm_enter_inside_frames") out.fsm_enter_inside_frames = std::stoi(val);
             else if (key == "fsm_exit_outside_frames") out.fsm_exit_outside_frames = std::stoi(val);
             else if (key == "fsm_dwell_inside_frames") out.fsm_dwell_inside_frames = std::stoi(val);
+            else if (key == "fsm_require_rknn_confirm") parseBool(val, out.fsm_require_rknn_confirm);
+            else if (key == "fsm_enter_min_rknn_hits") out.fsm_enter_min_rknn_hits = std::stoi(val);
+            else if (key == "fsm_static_roi_motion_max")
+                out.fsm_static_roi_motion_max = std::stof(val);
+            else if (key == "fsm_static_box_motion_min")
+                out.fsm_static_box_motion_min = std::stof(val);
+            else if (key == "fsm_static_exit_rknn_miss")
+                out.fsm_static_exit_rknn_miss = std::stoi(val);
+            else if (key == "fsm_static_low_motion_frames")
+                out.fsm_static_low_motion_frames = std::stoi(val);
             else if (key == "gesture_confidence") out.gesture_confidence = std::stof(val);
             else if (key == "event_cooldown_ms") out.event_cooldown_ms = std::stoi(val);
             else if (key == "require_hand_leave") parseBool(val, out.require_hand_leave);
@@ -259,6 +306,16 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "item_infer_during_hand_session")
                 parseBool(val, out.item_infer_during_hand_session);
             else if (key == "item_hand_infer_stride") out.item_hand_infer_stride = std::stoi(val);
+            else if (key == "item_cascade_infer_enabled")
+                parseBool(val, out.item_cascade_infer_enabled);
+            else if (key == "item_cascade_near_hand_streak_min")
+                out.item_cascade_near_hand_streak_min = std::stoi(val);
+            else if (key == "item_cascade_active_stride")
+                out.item_cascade_active_stride = std::stoi(val);
+            else if (key == "item_cascade_idle_stride")
+                out.item_cascade_idle_stride = std::stoi(val);
+            else if (key == "item_defer_during_hand_inside")
+                parseBool(val, out.item_defer_during_hand_inside);
             else if (key == "item_hand_diff_use_iou") parseBool(val, out.item_hand_diff_use_iou);
             else if (key == "hand_held_infer_enabled") parseBool(val, out.hand_held_infer_enabled);
             else if (key == "hand_held_sample_frames") out.hand_held_sample_frames = std::stoi(val);

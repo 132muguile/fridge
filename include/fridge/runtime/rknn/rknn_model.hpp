@@ -23,6 +23,7 @@ public:
     rknn_context context() const { return ctx_; }
     InputShape inputShape() const;
     YoloV8OutputDesc yoloOutputDesc() const;
+    OutputTensorDesc outputTensorDesc() const;
     size_t outputElementCount() const;
 
 private:

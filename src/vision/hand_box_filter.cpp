@@ -17,11 +17,11 @@ void updateRoiMotionMask(const cv::Mat& frame_bgr, const AppConfig& cfg, RoiMoti
     }
     const int w = frame_bgr.cols;
     const int h = frame_bgr.rows;
-    const int x1 = std::max(0, static_cast<int>(cfg.roi_inner_x_min * w));
+    const int x1 = std::max(0, static_cast<int>(cfg.detect_roi_x_min * w));
     const int y1 = std::max(
-        0, static_cast<int>((cfg.roi_inner_y_min - cfg.motion_roi_y_expand) * h));
-    const int x2 = std::min(w, static_cast<int>(cfg.roi_inner_x_max * w));
-    const int y2 = std::min(h, static_cast<int>(cfg.roi_inner_y_max * h));
+        0, static_cast<int>((cfg.detect_roi_y_min - cfg.motion_roi_y_expand) * h));
+    const int x2 = std::min(w, static_cast<int>(cfg.detect_roi_x_max * w));
+    const int y2 = std::min(h, static_cast<int>(cfg.detect_roi_y_max * h));
     if (x2 <= x1 + 8 || y2 <= y1 + 8) {
         state.motion_mask.release();
         return;

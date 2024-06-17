@@ -1,4 +1,4 @@
-# Default item labels → best_wuping_rk3566.rknn (5 classes)
+# Default item labels → new_box_best_rk3566.rknn (5 classes)
 # 34-class legacy: config/data_fruit34.yaml + models/fruit_rk3566_fp16.rknn
 nc: 5
-names: ['fruit', 'vegetable', 'drink', 'packaged_food', 'meat']
+names: ['drinks', 'fruit', 'meat', 'packaged_food', 'vegetable']
