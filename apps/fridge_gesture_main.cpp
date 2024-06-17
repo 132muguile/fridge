@@ -1,9 +1,11 @@
 #include "fridge/application/gesture_app.hpp"
+#include "fridge/event/event_log.hpp"
 #include "fridge/core/config.hpp"
 #include "fridge/core/types.hpp"
 
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <string>
 
 #include <opencv2/highgui.hpp>
@@ -128,12 +130,12 @@ int main(int argc, char** argv) {
         cfg.infer_submit_log = false;
     }
 
-    std::cerr << "[fridge_gesture] build=fridge-gesture-events-log-v6"
+    std::cerr << "[fridge_gesture] build=fridge-gesture-session-v1"
               << " log=" << (cfg.log_quiet && !cfg.post_log_verbose ? "events-only" : "verbose")
               << " config=" << config_path << "\n";
 
-    fridge::GestureApp app(cfg);
-    if (!app.init()) {
+    auto app = std::make_unique<fridge::GestureApp>(cfg);
+    if (!app->init()) {
         std::cerr << "[error] init failed.";
         if (cfg.infer_enabled) {
             std::cerr << " RKNN model required: " << cfg.model_path;
@@ -154,24 +156,15 @@ int main(int argc, char** argv) {
         }
     }
 
-    app.setEventCallback([&cfg, &event_jsonl](const fridge::FridgeEvent& e) {
+    app->setEventCallback([&cfg, &event_jsonl](const fridge::FridgeEvent& e) {
         const bool events_only = cfg.log_quiet && !cfg.post_log_verbose;
         if (!events_only) {
             std::cout << "[event] " << fridge::fridgeEventTypeName(e.type) << " gesture="
                       << fridge::gestureTypeName(e.gesture) << " conf=" << e.confidence
-                      << " track=" << e.track_id << " ts=" << e.timestamp_ms << std::endl;
+                      << " track=" << e.track_id << " session=" << e.session_id << std::endl;
         }
         if (event_jsonl) {
-            const char* gesture =
-                e.gesture != fridge::GestureType::None ? fridge::gestureTypeName(e.gesture)
-                                                       : "";
-            event_jsonl << "{\"ts\":" << e.timestamp_ms << ",\"type\":\""
-                        << fridge::fridgeEventTypeName(e.type) << "\"";
-            if (gesture[0] != '\0') {
-                event_jsonl << ",\"gesture\":\"" << gesture << "\"";
-            }
-            event_jsonl << ",\"track_id\":" << e.track_id << ",\"conf\":" << e.confidence
-                        << "}\n";
+            event_jsonl << fridge::fridgeEventToJsonl(e) << "\n";
             event_jsonl.flush();
         }
     });
@@ -182,7 +175,7 @@ int main(int argc, char** argv) {
 
     cv::Mat vis;
     while (true) {
-        if (!app.runOnce(vis)) {
+        if (!app->runOnce(vis)) {
             std::cerr << "[error] frame grab failed\n";
             break;
         }
@@ -196,7 +189,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    app.shutdown();
+    app->shutdown();
     if (cfg.show_window) {
         cv::destroyAllWindows();
     }

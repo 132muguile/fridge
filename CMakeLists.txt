@@ -36,8 +36,12 @@ add_library(fridge_vision
     src/vision/yolo_v8_decoder.cpp
     src/vision/hand_detector.cpp
     src/vision/async_hand_detector.cpp
+    src/vision/async_item_detector.cpp
     src/vision/hand_box_filter.cpp
     src/vision/detect_frame_prep.cpp
+    src/vision/item_detector.cpp
+    src/vision/item_track_stabilizer.cpp
+    src/vision/item_tile_infer.cpp
 )
 target_include_directories(fridge_vision PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fridge_vision PUBLIC fridge_runtime pthread)
@@ -49,6 +53,7 @@ add_library(fridge_perception
     src/perception/camera_source.cpp
     src/perception/http_mjpeg_server.cpp
     src/perception/jpeg_encode.cpp
+    src/perception/door_sensor.cpp
 )
 
 add_library(fridge_perception_video src/perception/video_source.cpp)
@@ -62,6 +67,7 @@ target_include_directories(fridge_perception PUBLIC ${CMAKE_SOURCE_DIR}/include 
 target_link_libraries(fridge_perception PUBLIC
     fridge_core
     pthread
+    gpiod
     ${FRIDGE_OPENCV_CORE_LIBS}
 )
 fridge_link_jpeg(fridge_perception)
@@ -83,19 +89,35 @@ add_library(fridge_gesture_logic
 )
 target_include_directories(fridge_gesture_logic PUBLIC ${CMAKE_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(fridge_gesture_logic PUBLIC fridge_core ${FRIDGE_OPENCV_CORE_LIBS}
-    ${FRIDGE_OPENCV_VIDEO_LIB})
+    ${FRIDGE_OPENCV_VIDEO_LIB}
+    ${FRIDGE_OPENCV_TRACKING_LIB})
+
+add_library(fridge_inventory
+    src/inventory/inventory_store.cpp
+    src/inventory/item_diff.cpp
+)
+target_include_directories(fridge_inventory PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(fridge_inventory PUBLIC fridge_core)
+
+add_library(fridge_session
+    src/session/hand_held_infer.cpp
+    src/session/hand_held_sampler.cpp
+    src/session/session_controller.cpp
+    src/session/event_fusion.cpp
+    src/session/interaction_orchestrator.cpp
+    src/session/item_scan_scheduler.cpp
+)
+target_include_directories(fridge_session PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(fridge_session PUBLIC fridge_core fridge_inventory)
 
 add_library(fridge_event
     src/event/event_gate.cpp
+    src/event/event_log.cpp
 )
 target_include_directories(fridge_event PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fridge_event PUBLIC fridge_core)
 
-add_library(fridge_inventory
-    src/inventory/inventory_store.cpp
-)
-target_include_directories(fridge_inventory PUBLIC ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(fridge_inventory PUBLIC fridge_core)
+# removed duplicate inventory block
 
 # ---------------------------------------------------------------------------
 # Layer 5: application (business orchestration)
@@ -111,6 +133,8 @@ target_link_libraries(fridge_application PUBLIC
     fridge_perception_udp
     fridge_gesture_logic
     fridge_event
+    fridge_session
+    fridge_inventory
     ${FRIDGE_OPENCV_CORE_LIBS}
 )
 

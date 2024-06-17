@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <opencv2/core.hpp>
 #include <string>
@@ -10,17 +11,45 @@
 
 namespace fridge {
 
+struct HttpMjpegWebStatus {
+    std::string fsm = "idle";
+    std::string door;
+    bool infer_paused = false;
+    bool hand_infer_active = false;
+    bool item_infer_active = false;
+    int item_count = 0;
+    float item_max_score = 0.f;
+    int item_infer_count = 0;
+    bool item_ready = false;
+    std::string session_phase;
+    std::string last_event;
+    std::string gesture;
+    int track_count = 0;
+    int dwell_frames = 0;
+    float motion_score = 0.f;
+    /** JSON array of inventory items, e.g. [{"category":"apple","quantity":2,...}] */
+    std::string inventory_json = "[]";
+    int pending_review = 0;
+};
+
 class HttpMjpegServer {
 public:
     bool start(const std::string& bind_host, int port, int fps = 15, int jpeg_quality = 75);
     void stop();
     void publishFrame(const cv::Mat& bgr);
+    void setWebStatus(const HttpMjpegWebStatus& status);
+    void pushEventJson(const std::string& json_object);
     bool isRunning() const { return running_; }
 
 private:
     void serveLoop();
     void encodeLoop();
     void serveClient(int client_fd);
+    static bool sendHttpResponse(int client, int code, const char* content_type,
+                                 const std::string& body, bool keep_alive = false);
+    static std::string buildIndexHtml(int port);
+    std::string statusJson() const;
+    std::string eventsJson() const;
 
     std::string bind_host_ = "127.0.0.1";
     int port_ = 8080;
@@ -36,6 +65,12 @@ private:
     cv::Mat latest_bgr_;
     std::mutex jpeg_mutex_;
     std::vector<uchar> jpeg_buf_;
+
+    mutable std::mutex status_mutex_;
+    HttpMjpegWebStatus web_status_;
+    mutable std::mutex events_mutex_;
+    std::deque<std::string> event_log_;
+    static constexpr size_t kMaxEventLog = 40;
 };
 
 }  // namespace fridge

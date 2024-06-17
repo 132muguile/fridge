@@ -102,6 +102,8 @@ struct AppConfig {
     int stream_jpeg_quality = 75;
     int stream_bitrate_kbps = 2000;
     std::string stream_encoder = "mpp";
+    /** Redraw status/event on stream frame after resize (readable in browser). */
+    bool stream_readable_hud = true;
 
     bool invert_y_axis = false;
     // hand_fridge 交互区（归一化 0~1，青色矩形）
@@ -123,6 +125,90 @@ struct AppConfig {
     int event_cooldown_ms = 1500;
     bool require_hand_leave = false;
     std::string event_jsonl_path;
+
+    // Door magnet on LubanCat-1 40pin: GPIO1_B2 = chip 1 line 10 (physical pin 40).
+    bool door_sensor_enabled = true;
+    int door_gpio_chip = 1;
+    int door_gpio_line = 10;
+    int door_debounce_ms = 40;
+    /** Skip RKNN/hand pipeline while door is closed. */
+    bool door_gate_infer = true;
+    /** Exit init if door_sensor_enabled but GPIO cannot be opened. */
+    bool door_sensor_required = true;
+    /** Optional override, e.g. "/dev/gpiochip1". */
+    std::string door_gpio_device;
+    std::string door_gpio_setup_script = "tools/setup_gpio_permissions.sh";
+
+    /** Simulation bootstrap: boot idle -> first open/close item scan -> confirm -> gesture. */
+    bool session_bootstrap_enabled = true;
+    bool session_hand_fallback = false;
+    int session_hand_end_stable_ms = 1500;
+    int session_item_confirm_ms = 500;
+    int session_item_scan_delay_ms = 400;
+    bool item_detector_enabled = true;
+    std::string item_model_path = "models/fruit_rk3566_fp16.rknn";
+    float item_conf_threshold = 0.35f;
+    float item_nms_threshold = 0.45f;
+    /** YOLO data.yaml (names: [...]) or one-class-name-per-line text file. */
+    std::string item_class_names_path = "config/data.yaml";
+    int item_max_detections = 24;
+    std::string item_rknn_output_layout = "ch-major";
+    std::string item_rknn_bbox_format = "cxcywh";
+    /** Max BGR width before RKNN letterbox (0 = use detect_max_width). */
+    int item_detect_max_width = 960;
+    /** Min box side in pixels for item decode filter. */
+    int item_min_box_px = 8;
+    /** EMA blend for stable item boxes (0..1, higher = snappier). */
+    float item_smooth_alpha = 0.45f;
+    /** Keep showing a track for this many missed infer frames. */
+    int item_hold_frames = 10;
+    /** Consecutive hits before a new item is shown. */
+    int item_stable_min_hits = 2;
+    /** IOU threshold to match detections across frames. */
+    float item_iou_match_thresh = 0.30f;
+    /** ROI tiled infer (SAHI-style) for higher small-object recall. */
+    bool item_tile_enabled = true;
+    int item_tile_rows = 2;
+    int item_tile_cols = 2;
+    float item_tile_overlap = 0.20f;
+    /** Legacy: continuous item infer while door closed. */
+    bool item_continuous_scan_enabled = false;
+    /** Close: scan N ms for baseline; open: scan M ms then hands. */
+    bool item_timed_scan_enabled = true;
+    int item_closed_scan_duration_ms = 10000;
+    int item_open_scan_duration_ms = 1000;
+    /** Delay after hand_leave before after_candidate snapshot (ms). */
+    int session_item_after_delay_ms = 500;
+    bool item_diff_use_iou = true;
+    float item_diff_iou_thresh = 0.30f;
+    std::string inventory_json_path = "logs/inventory.json";
+    /** After closed-door timed scan, set inventory counts from detections. */
+    bool inventory_reconcile_on_closed_scan = true;
+    /** Update inventory from open-door 1s scan diff (usually too early; keep false). */
+    bool inventory_door_diff_update = false;
+    int inventory_missing_streak_clear = 3;
+    float inventory_conf_seen_boost = 0.12f;
+    float inventory_conf_miss_decay = 0.08f;
+    float inventory_confidence_floor = 0.25f;
+    /** Without hand in session, closed scan may never decrement quantity. */
+    bool inventory_no_hand_scan_no_delete = true;
+    /** Item RKNN while hand is in ROI during open-door session (after 1s open scan). */
+    bool item_infer_during_hand_session = true;
+    int item_hand_infer_stride = 3;
+    /** Count-based diff for hand before/after snapshots (less false removal from occlusion). */
+    bool item_hand_diff_use_iou = false;
+    /** Multi-frame item-on-hand at hand enter / leave (lifecycle). */
+    bool hand_held_infer_enabled = true;
+    int hand_held_sample_frames = 5;
+    int hand_held_vote_min = 1;
+    float hand_held_min_item_score = 0.35f;
+    float hand_held_box_expand = 0.30f;
+    float hand_held_min_iou = 0.08f;
+    /** RKNN infer every N frames while door is closed (legacy scan). */
+    int item_infer_stride = 4;
+    /** JSONL item_snapshot log interval while door closed (ms). */
+    int item_log_interval_ms = 2000;
+    bool draw_item_boxes = true;
 };
 
 bool loadConfig(const std::string& path, AppConfig& out);

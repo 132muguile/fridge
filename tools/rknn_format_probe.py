@@ -17,7 +17,7 @@ except ImportError:
     print("rknnlite not found. Run on the board.")
     sys.exit(1)
 
-MODEL = "models/hand_rk3576_fp16.rknn"
+MODEL = "models/hand_rk3566_fp16.rknn"
 SIZE = 416
 CONF = 0.25
 NMS = 0.45

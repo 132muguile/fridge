@@ -1,0 +1,2 @@
+# Allow gpio group to access GPIO chips (door magnet on LubanCat 40pin).
+SUBSYSTEM=="gpio", KERNEL=="gpiochip*", GROUP="gpio", MODE="0660"

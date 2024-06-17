@@ -31,6 +31,9 @@ public:
     /** Non-blocking: replaces any pending frame; old pending frame is dropped. */
     void submitDetectFrame(cv::Mat detect_bgr, const DetectFramePrep& prep);
 
+    /** Drop any queued frame (e.g. before item RKNN while door closed). */
+    void clearPending();
+
     /** Returns true when a new inference result is available (not yet consumed). */
     bool consumeIfNew(HandDetectResult& out, DetectFramePrep& prep, uint64_t& seq);
 

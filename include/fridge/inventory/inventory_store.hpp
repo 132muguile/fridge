@@ -1,24 +1,73 @@
 #pragma once
 
+#include "fridge/core/config.hpp"
+#include "fridge/session/interaction_types.hpp"
+
+#include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace fridge {
 
-struct InventoryItem {
-    std::string category;
-    std::string name;
-    int quantity = 0;
+struct PendingAction {
+    FridgeEventType intent = FridgeEventType::None;
+    std::string class_name;
+    int quantity = 1;
+    int session_id = 0;
+    int64_t timestamp_ms = 0;
+};
+
+struct ClosedBaselineResult {
+    std::vector<ConfirmedInfo> confirmed_from_pending;
+    std::vector<ItemCountDelta> observation_deltas;
+    int pending_remaining = 0;
+    bool session_had_hand = false;
 };
 
 class InventoryStore {
 public:
-    void applyPutInCandidate(const std::string& category, int delta = 1);
-    void applyTakeOutCandidate(const std::string& category, int delta = 1);
+    explicit InventoryStore(const AppConfig& cfg);
+
+    bool load(const std::string& path);
+    bool save() const;
+
+    void applyConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms,
+                        std::vector<ItemCountDelta>& inventory_delta_out);
+    void addNeedsReview(const InteractionRecord& record);
+    void addPendingAction(int session_id, int64_t timestamp_ms, const ConfirmedInfo& pending);
+
+    /** Conservative closed-door observation (not full inventory overwrite). */
+    ClosedBaselineResult applyClosedObservation(const std::vector<ItemDetection>& scan,
+                                                int64_t timestamp_ms, bool session_had_hand);
+
     std::vector<InventoryItem> list() const;
+    const std::vector<InteractionRecord>& pendingReview() const { return pending_review_; }
+    const std::vector<PendingAction>& pendingActions() const { return pending_actions_; }
+    int pendingActionCount() const { return static_cast<int>(pending_actions_.size()); }
+    std::string itemsJson() const;
 
 private:
+    InventoryItem* findItem(const std::string& category);
+    const InventoryItem* findItem(const std::string& category) const;
+    void touchItem(const std::string& category, int delta, int64_t timestamp_ms,
+                   std::vector<ItemCountDelta>& inventory_delta_out, float confidence_after);
+    void confirmPendingFromObservation(const std::map<std::string, int>& prev_counts,
+                                       const std::map<std::string, int>& observed,
+                                       int64_t timestamp_ms, ClosedBaselineResult& out);
+    void applyPositiveObservation(const std::string& cls, int observed_qty, int64_t timestamp_ms,
+                                  std::vector<ItemCountDelta>& deltas);
+    void applyNegativeObservation(InventoryItem& it, bool session_had_hand, int64_t timestamp_ms,
+                                  std::vector<ItemCountDelta>& deltas);
+
+    const AppConfig& cfg_;
+    std::string path_;
     std::vector<InventoryItem> items_;
+    std::vector<InteractionRecord> pending_review_;
+    std::vector<PendingAction> pending_actions_;
+    std::vector<ItemDetection> last_closed_baseline_;
+    std::map<std::string, int> new_class_seen_streak_;
 };
 
 }  // namespace fridge

@@ -37,7 +37,8 @@ public:
                                   int min_box_px = 12,
                                   float min_area_ratio = 0.0003f,
                                   float max_area_ratio = 0.45f,
-                                  const std::string& bbox_format = "cxcywh") const;
+                                  const std::string& bbox_format = "cxcywh",
+                                  int max_detections = 6) const;
 };
 
 }  // namespace fridge

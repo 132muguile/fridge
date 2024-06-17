@@ -119,7 +119,19 @@ enum class FridgeEventType {
     HandInterference,
     PutInCandidate,
     TakeOutCandidate,
-    OrganizeCandidate
+    OrganizeCandidate,
+    PutInConfirmed,
+    TakeOutConfirmed,
+    /** Hand says put-in; await closed_baseline to confirm inventory. */
+    PutInPending,
+    /** Hand says take-out; await closed_baseline to confirm inventory. */
+    TakeOutPending,
+    OrganizeConfirmed,
+    NeedsReview,
+    DoorOpen,
+    DoorClosed,
+    SessionStart,
+    SessionEnd
 };
 
 enum class InteractionLifecycle {
@@ -133,7 +145,9 @@ struct FridgeEvent {
     GestureType gesture = GestureType::None;
     float confidence = 0.f;
     int track_id = -1;
+    int session_id = 0;
     int64_t timestamp_ms = 0;
+    std::string reason;
     HandDetection hand;
 };
 
@@ -169,6 +183,16 @@ inline const char* fridgeEventTypeName(FridgeEventType t) {
         case FridgeEventType::PutInCandidate: return "put_in_candidate";
         case FridgeEventType::TakeOutCandidate: return "take_out_candidate";
         case FridgeEventType::OrganizeCandidate: return "organize_candidate";
+        case FridgeEventType::PutInConfirmed: return "put_in_confirmed";
+        case FridgeEventType::TakeOutConfirmed: return "take_out_confirmed";
+        case FridgeEventType::PutInPending: return "put_in_pending";
+        case FridgeEventType::TakeOutPending: return "take_out_pending";
+        case FridgeEventType::OrganizeConfirmed: return "organize_confirmed";
+        case FridgeEventType::NeedsReview: return "needs_review";
+        case FridgeEventType::DoorOpen: return "door_open";
+        case FridgeEventType::DoorClosed: return "door_closed";
+        case FridgeEventType::SessionStart: return "session_start";
+        case FridgeEventType::SessionEnd: return "session_end";
         default: return "none";
     }
 }

@@ -323,7 +323,8 @@ std::vector<Detection> YoloV8Decoder::decode(const InferOutput& output,
                                              int min_box_px,
                                              float min_area_ratio,
                                              float max_area_ratio,
-                                             const std::string& bbox_format) const {
+                                             const std::string& bbox_format,
+                                             int max_detections) const {
     std::vector<Detection> detections;
     const auto& yolo = output.yolo;
     const auto& in = output.input;
@@ -344,7 +345,7 @@ std::vector<Detection> YoloV8Decoder::decode(const InferOutput& output,
     const float lb_pad_x = static_cast<float>(output.letterbox.pad_x);
     const float lb_pad_y = static_cast<float>(output.letterbox.pad_y);
 
-    // hand_rk3576: cx,cy,w,h；布局由 rknn_output_layout 在 HandDetector 中写入 yolo.box_major_layout
+    // hand_rk3566_fp16: cx,cy,w,h；布局由 rknn_output_layout 在 HandDetector 中写入 yolo.box_major_layout
     const bool box_major = yolo.box_major_layout;
 
     auto at = [&](int ch, int box) -> float {
@@ -437,9 +438,9 @@ std::vector<Detection> YoloV8Decoder::decode(const InferOutput& output,
     }
 
     auto kept = nms(std::move(detections), nms_thresh);
-    constexpr int kMaxDet = 6;
-    if (static_cast<int>(kept.size()) > kMaxDet) {
-        kept.resize(kMaxDet);
+    const int cap = std::max(1, max_detections);
+    if (static_cast<int>(kept.size()) > cap) {
+        kept.resize(static_cast<size_t>(cap));
     }
     return kept;
 }

@@ -3,12 +3,21 @@
 #include <algorithm>
 #include <iostream>
 #include <memory>
+#include <mutex>
 
 #include "fridge/vision/debug_image_save.hpp"
 
 #include <opencv2/imgproc.hpp>
 
 namespace fridge {
+namespace {
+
+std::mutex& rknnDeviceMutex() {
+    static std::mutex m;
+    return m;
+}
+
+}  // namespace
 
 RknnEngine::RknnEngine(std::string model_path, const AppConfig& cfg)
     : model_(std::make_unique<RknnModel>(std::move(model_path))), cfg_(cfg) {}
@@ -101,39 +110,41 @@ bool RknnEngine::run(const cv::Mat& bgr, InferOutput& output) {
     input.pass_through = 0;
 
     rknn_context ctx = model_->context();
-    if (rknn_inputs_set(ctx, 1, &input) < 0) {
-        return false;
-    }
-    if (rknn_run(ctx, nullptr) < 0) {
-        return false;
-    }
+    {
+        std::lock_guard<std::mutex> lock(rknnDeviceMutex());
+        if (rknn_inputs_set(ctx, 1, &input) < 0) {
+            return false;
+        }
+        if (rknn_run(ctx, nullptr) < 0) {
+            return false;
+        }
 
-    rknn_output out_tensor{};
-    out_tensor.want_float = 1;
-    out_tensor.is_prealloc = 0;
-    if (rknn_outputs_get(ctx, 1, &out_tensor, nullptr) < 0) {
-        return false;
-    }
-    if (!out_tensor.buf) {
-        rknn_outputs_release(ctx, 1, &out_tensor);
-        return false;
-    }
+        rknn_output out_tensor{};
+        out_tensor.want_float = 1;
+        out_tensor.is_prealloc = 0;
+        if (rknn_outputs_get(ctx, 1, &out_tensor, nullptr) < 0) {
+            return false;
+        }
+        if (!out_tensor.buf) {
+            rknn_outputs_release(ctx, 1, &out_tensor);
+            return false;
+        }
 
-    const size_t elem_count =
-        static_cast<size_t>(yolo.num_classes + 4) * static_cast<size_t>(yolo.num_boxes);
-    const size_t out_cap = model_->outputElementCount();
-    if (elem_count == 0 || out_cap == 0 || elem_count > out_cap) {
-        std::cerr << "[RknnEngine] output size mismatch want=" << elem_count
-                  << " cap=" << out_cap << "\n";
+        const size_t elem_count =
+            static_cast<size_t>(yolo.num_classes + 4) * static_cast<size_t>(yolo.num_boxes);
+        const size_t out_cap = model_->outputElementCount();
+        if (elem_count == 0 || out_cap == 0 || elem_count > out_cap) {
+            std::cerr << "[RknnEngine] output size mismatch want=" << elem_count
+                      << " cap=" << out_cap << "\n";
+            rknn_outputs_release(ctx, 1, &out_tensor);
+            return false;
+        }
+        output.tensor.assign(static_cast<float*>(out_tensor.buf),
+                             static_cast<float*>(out_tensor.buf) + elem_count);
         rknn_outputs_release(ctx, 1, &out_tensor);
-        return false;
     }
-    output.tensor.assign(static_cast<float*>(out_tensor.buf),
-                         static_cast<float*>(out_tensor.buf) + elem_count);
     output.input = in;
     output.yolo = yolo;
-
-    rknn_outputs_release(ctx, 1, &out_tensor);
     return true;
 }
 

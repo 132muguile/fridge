@@ -14,9 +14,17 @@
 #include "fridge/perception/host_stream_publisher.hpp"
 #include "fridge/perception/http_mjpeg_server.hpp"
 #include "fridge/perception/iframe_source.hpp"
+#include "fridge/perception/door_sensor.hpp"
+#include "fridge/inventory/inventory_store.hpp"
+#include "fridge/session/interaction_orchestrator.hpp"
+#include "fridge/session/item_scan_scheduler.hpp"
+#include "fridge/session/session_controller.hpp"
+#include "fridge/vision/async_item_detector.hpp"
+#include "fridge/event/event_log.hpp"
 #include "fridge/vision/async_hand_detector.hpp"
 #include "fridge/vision/detect_frame_prep.hpp"
 #include "fridge/vision/hand_box_filter.hpp"
+#include "fridge/vision/item_track_stabilizer.hpp"
 
 namespace fridge {
 
@@ -41,6 +49,13 @@ private:
     GestureRecognizer recognizer_;
     TrackInteractionFsm interaction_fsm_;
     EventGate gate_;
+    DoorSensor door_sensor_;
+    SessionController session_;
+    InventoryStore inventory_;
+    InteractionOrchestrator interaction_;
+    ItemScanScheduler item_scan_scheduler_;
+    AsyncItemDetector async_item_detector_;
+    ItemTrackStabilizer item_stabilizer_;
     EventCallback on_event_;
     void pushStream(const cv::Mat& frame);
     float roiMotionScore(const cv::Mat& frame);
@@ -55,6 +70,8 @@ private:
     int infer_frame_count_ = 0;
     std::vector<HandTrack> cached_tracks_;
     std::string last_event_text_;
+    std::string stream_status_line1_;
+    std::string stream_status_line2_;
     int effective_infer_stride_ = 5;
     float last_motion_score_ = 0.f;
     std::string last_rknn_submit_tag_;
@@ -66,7 +83,20 @@ private:
     HandZone last_hud_zone_ = HandZone::Unknown;
     int last_hud_track_id_ = -1;
     void emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t timestamp_ms,
-                      const HandTrack* hand);
+                      const HandTrack* hand, const cv::Mat& frame);
+    void pollDoorAndSession(int64_t timestamp_ms);
+    void emitFridgeEvent(FridgeEventType type, int64_t timestamp_ms, const std::string& reason = {},
+                         int session_id = -1);
+    void resetInteractionOnDoorClose();
+    void runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMeta& meta);
+    void runInteractionPipeline(const cv::Mat& frame, const FrameMeta& meta);
+    void runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, SessionGate& sg);
+    void finalizeTimedScanWindows(const FrameMeta& meta);
+    void onInteractionRecord(const InteractionRecord& record);
+    void drawItemDetections(cv::Mat& vis_frame) const;
+    void pushHttpEvent(const FridgeEvent& e);
+    void updateHttpStatus(const TrackInteractionUpdate* fsm_out);
+    void finalizeStreamFrame(cv::Mat& vis_frame);
     std::vector<HandDetection> last_raw_decode_;
     std::vector<HandDetection> debug_raw_high_;
     std::vector<HandDetection> debug_roi_high_;
@@ -77,6 +107,11 @@ private:
     int last_post_raw_ = -1;
     int last_post_roi_ = -1;
     int last_post_sanity_ = -1;
+    int64_t item_scan_ready_ms_ = 0;
+    int item_infer_counter_ = 0;
+    int64_t item_last_log_ms_ = 0;
+    uint64_t last_item_consumed_seq_ = 0;
+    std::vector<ItemDetection> last_item_detections_;
     bool shouldLogPost(int raw_high, int after_roi, int after_sanity) const;
 };
 

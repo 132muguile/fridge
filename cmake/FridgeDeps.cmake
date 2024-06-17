@@ -1,4 +1,4 @@
-# Third-party paths for RK3576 edge build
+# Third-party paths for RK3566 edge build
 set(FRIDGE_RKNN_ROOT "${CMAKE_SOURCE_DIR}/third_party/rknn" CACHE PATH "RKNN SDK")
 set(FRIDGE_OPENCV_ROOT "${CMAKE_SOURCE_DIR}/third_party/opencv" CACHE PATH "OpenCV SDK")
 
@@ -17,6 +17,10 @@ set(FRIDGE_OPENCV_CORE_LIBS
     ${FRIDGE_OPENCV_LIB_DIR}/libopencv_imgproc.so
 )
 set(FRIDGE_OPENCV_VIDEO_LIB ${FRIDGE_OPENCV_LIB_DIR}/libopencv_video.so)
+set(FRIDGE_OPENCV_TRACKING_LIB "")
+if(EXISTS "${FRIDGE_OPENCV_LIB_DIR}/libopencv_tracking.so")
+    set(FRIDGE_OPENCV_TRACKING_LIB "${FRIDGE_OPENCV_LIB_DIR}/libopencv_tracking.so")
+endif()
 set(FRIDGE_OPENCV_VIDEOIO_PATCHED "${CMAKE_BINARY_DIR}/deps/libopencv_videoio.so")
 set(FRIDGE_OPENCV_HIGHGUI_PATCHED "${CMAKE_BINARY_DIR}/deps/libopencv_highgui.so")
 set(FRIDGE_OPENCV_UI_LIBS

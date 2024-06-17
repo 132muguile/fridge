@@ -55,6 +55,7 @@ public:
     bool hasLiveTrack() const;
 
     void resetGestureState(int track_id);
+    void clearAll();
 
 private:
     enum class VisualMode { Off, Mil, Corr, Lk };

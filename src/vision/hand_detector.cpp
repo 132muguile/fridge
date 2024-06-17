@@ -22,7 +22,7 @@ bool layoutFromConfig(const std::string& mode, bool model_box_major, bool& box_m
     }
     if (mode == "model" || mode.empty()) {
         std::cerr << "[HandDetector] rknn_output_layout=model is deprecated; use box-major or "
-                     "ch-major (hand_rk3576 needs box-major)\n";
+                     "ch-major (hand_rk3566_fp16 prefers box-major)\n";
         box_major_out = true;
         return true;
     }

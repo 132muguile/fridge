@@ -1,0 +1,241 @@
+================================================================================
+  冰箱智能交互系统 — 环境配置与主要功能说明
+  项目路径: /home/cat/fridge11
+  平台: RK3566
+  更新: 2026-06
+================================================================================
+
+一、项目概述
+--------------------------------------------------------------------------------
+本系统在 RK3566 开发板上运行，通过摄像头 + 门磁 + 双路 RKNN 模型，实现：
+
+  1. 门状态感知（开/关）
+  2. 开门时：手部检测、跟踪、手势候选（放入/取出等）
+  3. 关门时：持续物品（水果/食材）识别，并在画面上绘制检测框
+  4. HTTP 浏览器实时监控（视频 + 侧栏状态 + 事件记录）
+
+主程序: build/fridge_gesture
+主配置: config/default.json
+标签文件: config/data.yaml（34 类物品名称）
+
+
+二、硬件环境
+--------------------------------------------------------------------------------
+【开发板】
+  - 芯片: Rockchip RK3566（NPU 推理）
+  - 系统: Linux（内核 6.x）
+
+【摄像头】
+  - 设备: /dev/video-camera0（软链接，实际多为 /dev/video11）
+  - 传感器: IMX415
+  - 采集: 1920×1080 @ 25fps，NV12，ffmpeg 转 BGR
+
+【门磁（GPIO 模拟）】
+  - libgpiod: gpiochip 1, line 10
+  - 对应: 物理 Pin 40 = GPIO1_B2（编号 42）
+  - 接线: Pin 1 (3.3V) — 10kΩ — Pin 40；Pin 40 短接 Pin 39 (GND) = 门关
+  - 权限: 用户需加入 gpio 组，或运行 tools/setup_gpio_permissions.sh
+
+【识别区域 ROI】
+  - 画面内青色矩形框为冰箱内部有效区域
+  - 配置: roi_inner_x/y_min/max（见 default.json）
+
+
+三、软件环境
+--------------------------------------------------------------------------------
+【编译】
+  cd /home/cat/fridge1
+  cmake -B build -DCMAKE_BUILD_TYPE=Release
+  cmake --build build -j$(nproc)
+
+【运行时依赖】
+  - OpenCV 4.x（路径: ../my_rk_demo/third_party/opencv4-1/lib）
+  - RKNN Runtime 2.1.0（librknnrt，路径: ../my_rk_demo/third_party/rknn/lib）
+  - libgpiod（门磁）
+  - ffmpeg（摄像头 NV12 采集）
+  - 启动脚本 tools/fridge_run.sh 会自动设置 LD_LIBRARY_PATH
+
+【主要可执行文件】
+  build/fridge_gesture       — 主程序（手势 + 物品 + 门磁 + 推流）
+  build/fridge_camera_preview — 仅相机预览
+
+
+四、RKNN 模型
+--------------------------------------------------------------------------------
+模型目录: models/
+
+  1. 手部检测（开门时使用）
+     文件: models/hand_rk3566_fp16.rknn
+     输入: 416×416，letterbox + RGB
+     输出: [1, 5, 3549]（单类 hand）
+     解码: ch-major, cxcywh
+
+  2. 物品/水果检测（关门时使用）
+     文件: models/fruit_rk3566_fp16.rknn
+     输入: 640×640，letterbox + RGB
+     输出: [1, 38, 8400]（34 类）
+     解码: ch-major, cxcywh
+     类别: 见 config/data.yaml（apple, banana, tomato 等 34 类）
+
+  注意: models/best_rk3576_fruit.rknn 等为 RK3576 专用错误导出，RK3566 请用 fruit_rk3566_fp16.rknn。
+
+
+五、配置文件说明（config/default.json）
+--------------------------------------------------------------------------------
+【相机】
+  camera_device          /dev/video-camera0
+  capture_width/height   1920 / 1080
+  capture_fps            25
+
+【手部 RKNN】
+  model_path             models/hand_rk3566_fp16.rknn
+  conf_threshold         0.35
+  infer_stride_active    3（有手/运动时更频繁推理）
+  detect_roi_crop        true（只裁剪 ROI 区域再推理）
+  detect_max_width       640
+
+【物品 RKNN】
+  item_model_path        models/fruit_rk3566_fp16.rknn
+  item_class_names_path  config/data.yaml
+  item_conf_threshold    0.45
+  item_nms_threshold     0.50
+  item_infer_stride      2（每 2 帧提交一次异步推理）
+  item_rknn_output_layout ch-major
+  draw_item_boxes        true
+
+【门磁】
+  door_sensor_enabled    true
+  door_gpio_chip         1
+  door_gpio_line         10
+  door_debounce_ms       40
+  door_gate_infer        true（门关时暂停手部推理）
+  door_sensor_required   true
+
+【Session 流程】
+  session_bootstrap_enabled   true
+  session_item_scan_delay_ms  400（关门后延迟再开始物品识别）
+
+【HTTP 推流】
+  stream_http_port       8080
+  stream_bind_host       0.0.0.0
+  stream_width           960
+  stream_fps             12
+  stream_readable_hud    true（画面上叠加 door/phase 文字）
+
+【日志】
+  event_jsonl_path       logs/hand_events.jsonl
+  log_quiet              true（终端仅输出关键 event）
+
+
+六、主要功能与运行流程
+--------------------------------------------------------------------------------
+【1. 启动阶段 boot_idle】
+  - 仅拉取摄像头/推流，不做 RKNN 推理
+  - 等待第一次开门
+
+【2. 首次开门 first_interaction】
+  - 启动手部检测（异步 RKNN，不阻塞画面）
+  - 此时不启用手势候选（bootstrap 未完成）
+
+【3. 首次关门】
+  - 结束首次 session
+  - 进入 item_scan：关门后持续物品识别
+  - 延迟 session_item_scan_delay_ms 后开始推理
+  - 识别结果以橙色框 + 类别名显示在画面上
+
+【4. 再次开门 operational】
+  - bootstrap 完成
+  - 手部检测 + 手势 FSM（放入/取出/整理等候选事件）
+  - 物品识别停止，清除物品框
+
+【5. 之后每次关门】
+  - 再次进入 item_scan，持续识别直到下次开门
+
+【6. 手势识别（仅开门 + operational 阶段）】
+  - 手进入/离开 ROI 区域检测
+  - 停留帧数达标后产生 gesture 候选（put_in / take_out 等）
+  - 候选事件写入 JSONL，显示在 HTTP 侧栏
+
+【7. HTTP 监控页面】
+  地址: http://<板子IP>:8080/
+  - 左侧: 实时视频（含检测框、HUD）
+  - 右侧: 门磁、模式、物品数量、阶段、事件记录
+  注意: 请打开根路径 / ，不要只开 /stream（无侧栏）
+
+
+七、启动命令
+--------------------------------------------------------------------------------
+【推荐：HTTP 推流 + 门磁】
+  cd /home/cat/fridge1
+  ./tools/fridge_stream.sh
+
+【首次配置 GPIO 权限（只需一次）】
+  sudo ./tools/setup_gpio_permissions.sh
+  newgrp gpio    # 或重新登录
+
+【本地窗口预览（带手部检测）】
+  ./tools/fridge_run.sh fridge_gesture --config config/default.json
+
+【仅相机预览】
+  ./tools/fridge_run.sh fridge_camera_preview
+
+【编译后手动运行】
+  ./tools/fridge_run.sh fridge_gesture --config config/default.json --stream --no-display
+
+
+八、架构要点（为何手快、物品相对慢）
+--------------------------------------------------------------------------------
+  - 手部: AsyncHandDetector，后台线程 RKNN，416×416，ROI 裁剪
+  - 物品: AsyncItemDetector，后台线程 RKNN，640×640，34 类，算量更大
+  - 两路 RKNN 共用 NPU，通过互斥锁串行执行，不能真正并行
+  - item_infer_stride 控制物品推理提交频率（默认 2）
+
+
+九、日志与事件
+--------------------------------------------------------------------------------
+【终端】
+  [event] door_open / door_closed / session_start / session_end
+  [event] item_snapshot tag=door_closed count=N max=0.xx
+  [event] hand_enter / put_in_candidate 等
+
+【JSONL 文件】
+  logs/hand_events.jsonl — 手势与会话事件
+  HTTP /api/events — 侧栏物品快照（item_snapshot）
+
+【启动自检日志】
+  [HandDetector] ready 416x416 ...
+  [ItemDetector] ready model=models/fruit_rk3566_fp16.rknn input=640x640 ...
+  [AsyncHandDetector] worker started
+  [AsyncItemDetector] worker started
+
+
+十、34 类物品标签（config/data.yaml）
+--------------------------------------------------------------------------------
+  apple, banana, beef, beet, cabbage, cans, cauliflower, chicken, coke,
+  cucumber, garlic, grape, kiwi, lemon, lettuce, mango, onion, orange,
+  pear, pepper, pineapple, pod, pomegranate, pork, potato, radish,
+  soybean, spinach, sweet_pepper, sweet_potato, tea, tomato, water,
+  watermelon
+
+
+十一、常见问题
+--------------------------------------------------------------------------------
+Q: 侧栏显示「识别暂停」但门已关？
+A: 旧版本逻辑问题；关门时应显示「物品识别中」。请重新编译最新代码。
+
+Q: 满屏 apple 1.00 假框？
+A: 使用了错误的模型或 box-major 误解码；请用 fruit_rk3566_fp16.rknn。
+
+Q: 物品识别 0 个？
+A: 检查模型是否为 fruit_rk3566_fp16.rknn；用真实水果在 ROI 内测试；
+   可适当降低 item_conf_threshold（如 0.30）。
+
+Q: GPIO permission denied？
+A: 运行 tools/setup_gpio_permissions.sh，加入 gpio 组。
+
+Q: 视频卡顿？
+A: 物品模型较大；已改为异步推理。可增大 item_infer_stride 降低 NPU 负载。
+
+================================================================================
+  文档结束
+================================================================================

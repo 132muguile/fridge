@@ -8,9 +8,9 @@ PC 参考路径（只读对照，不在板子上修改）：
 
 | PC | 板端 |
 |----|------|
-| `hand_best_ft`（YOLO / PyTorch） | **`models/hand_rk3576.rknn`**（唯一 RKNN，416×416，输出 `[1,5,3549]` ch-major） |
+| `hand_best_ft`（YOLO / PyTorch） | **`models/hand_rk3566_fp16.rknn`**（唯一 RKNN，416×416，输出 `[1,5,3549]` ch-major） |
 
-`config/default.json` 中 `model_path` 必须为 `models/hand_rk3576.rknn`。不要用 640 的 `best.onnx` 直接混用。
+`config/default.json` 中 `model_path` 必须为 `models/hand_rk3566_fp16.rknn`。不要用 640 的 `best.onnx` 直接混用。
 
 ## 流水线对照
 
@@ -43,7 +43,7 @@ PC 每一帧                         板端 fridge_gesture
 ## 运行
 
 ```bash
-cd /home/cat/fridge/build && cmake --build . -j4
+cd /home/cat/fridge1/build && cmake --build . -j4
 ./tools/fridge_hand_fridge.sh    # 本地窗口，等同 PC 显示
 ./tools/fridge_stream.sh         # HTTP 流
 ```
@@ -64,7 +64,7 @@ ch_major_max=... box_major_max=... tensor[17745] min=... max=...
 | `tensor max` 大、`ch_major_max=0`、`box_major_max` 高 | 输出 layout 应按 **box-major** 读：`rknn_output_layout": "box-major"` |
 | 两者都高但 `max=0` | 已用错 layout 解码，改 `rknn_output_layout` |
 | `ch_major_max` 高 | `rknn_output_layout": "ch-major"` |
-| `box_major_max` 高（hand_rk3576 典型） | **`rknn_output_layout": "box-major"`**（勿用 model/dims 推断） |
+| `box_major_max` 高（hand_rk3566_fp16 典型） | **`rknn_output_layout": "box-major"`**（勿用 model/dims 推断） |
 
 保存的实际输入图（与 stream 画面无关）：
 

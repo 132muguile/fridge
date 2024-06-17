@@ -58,6 +58,13 @@ DetectFramePrep buildDetectFramePrep(const cv::Mat& frame_bgr, const AppConfig& 
     return prep;
 }
 
+DetectFramePrep buildItemDetectFramePrep(const cv::Mat& frame_bgr, const AppConfig& cfg) {
+    AppConfig item_cfg = cfg;
+    const int item_max_w = cfg.item_detect_max_width > 0 ? cfg.item_detect_max_width : cfg.detect_max_width;
+    item_cfg.detect_max_width = item_max_w;
+    return buildDetectFramePrep(frame_bgr, item_cfg);
+}
+
 void mapDetectionsToFullFrame(std::vector<HandDetection>& dets, const DetectFramePrep& prep,
                               int full_w, int full_h) {
     if (prep.detect_w <= 0 || prep.detect_h <= 0 || prep.map_w <= 0 || prep.map_h <= 0) {
@@ -72,6 +79,23 @@ void mapDetectionsToFullFrame(std::vector<HandDetection>& dets, const DetectFram
         d.box.y1 = std::max(0.f, std::min(d.box.y1, static_cast<float>(full_h - 1)));
         d.box.x2 = std::max(0.f, std::min(d.box.x2, static_cast<float>(full_w - 1)));
         d.box.y2 = std::max(0.f, std::min(d.box.y2, static_cast<float>(full_h - 1)));
+    }
+}
+
+void mapItemDetectionsToFullFrame(std::vector<ItemDetection>& items, const DetectFramePrep& prep,
+                                  int full_w, int full_h) {
+    if (prep.detect_w <= 0 || prep.detect_h <= 0 || prep.map_w <= 0 || prep.map_h <= 0) {
+        return;
+    }
+    for (auto& it : items) {
+        it.box.x1 = it.box.x1 * prep.to_map_x + static_cast<float>(prep.offset_x);
+        it.box.y1 = it.box.y1 * prep.to_map_y + static_cast<float>(prep.offset_y);
+        it.box.x2 = it.box.x2 * prep.to_map_x + static_cast<float>(prep.offset_x);
+        it.box.y2 = it.box.y2 * prep.to_map_y + static_cast<float>(prep.offset_y);
+        it.box.x1 = std::max(0.f, std::min(it.box.x1, static_cast<float>(full_w - 1)));
+        it.box.y1 = std::max(0.f, std::min(it.box.y1, static_cast<float>(full_h - 1)));
+        it.box.x2 = std::max(0.f, std::min(it.box.x2, static_cast<float>(full_w - 1)));
+        it.box.y2 = std::max(0.f, std::min(it.box.y2, static_cast<float>(full_h - 1)));
     }
 }
 

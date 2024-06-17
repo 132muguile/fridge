@@ -175,6 +175,7 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "stream_jpeg_quality") out.stream_jpeg_quality = std::stoi(val);
             else if (key == "stream_bitrate_kbps") out.stream_bitrate_kbps = std::stoi(val);
             else if (key == "stream_encoder") out.stream_encoder = val;
+            else if (key == "stream_readable_hud") parseBool(val, out.stream_readable_hud);
             else if (key == "preview_only") {
                 bool preview = false;
                 if (parseBool(val, preview) && preview) {
@@ -204,6 +205,68 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "event_cooldown_ms") out.event_cooldown_ms = std::stoi(val);
             else if (key == "require_hand_leave") parseBool(val, out.require_hand_leave);
             else if (key == "event_jsonl_path") out.event_jsonl_path = val;
+            else if (key == "door_sensor_enabled") parseBool(val, out.door_sensor_enabled);
+            else if (key == "door_gpio_chip") out.door_gpio_chip = std::stoi(val);
+            else if (key == "door_gpio_line") out.door_gpio_line = std::stoi(val);
+            else if (key == "door_debounce_ms") out.door_debounce_ms = std::stoi(val);
+            else if (key == "door_gate_infer") parseBool(val, out.door_gate_infer);
+            else if (key == "door_sensor_required") parseBool(val, out.door_sensor_required);
+            else if (key == "door_gpio_device") out.door_gpio_device = val;
+            else if (key == "session_bootstrap_enabled") parseBool(val, out.session_bootstrap_enabled);
+            else if (key == "session_hand_fallback") parseBool(val, out.session_hand_fallback);
+            else if (key == "session_hand_end_stable_ms") out.session_hand_end_stable_ms = std::stoi(val);
+            else if (key == "session_item_confirm_ms") out.session_item_confirm_ms = std::stoi(val);
+            else if (key == "session_item_scan_delay_ms") out.session_item_scan_delay_ms = std::stoi(val);
+            else if (key == "item_detector_enabled") parseBool(val, out.item_detector_enabled);
+            else if (key == "item_model_path") out.item_model_path = val;
+            else if (key == "item_conf_threshold") out.item_conf_threshold = std::stof(val);
+            else if (key == "item_nms_threshold") out.item_nms_threshold = std::stof(val);
+            else if (key == "item_class_names_path") out.item_class_names_path = val;
+            else if (key == "item_max_detections") out.item_max_detections = std::stoi(val);
+            else if (key == "item_rknn_output_layout") out.item_rknn_output_layout = val;
+            else if (key == "item_rknn_bbox_format") out.item_rknn_bbox_format = val;
+            else if (key == "item_detect_max_width") out.item_detect_max_width = std::stoi(val);
+            else if (key == "item_min_box_px") out.item_min_box_px = std::stoi(val);
+            else if (key == "item_smooth_alpha") out.item_smooth_alpha = std::stof(val);
+            else if (key == "item_hold_frames") out.item_hold_frames = std::stoi(val);
+            else if (key == "item_stable_min_hits") out.item_stable_min_hits = std::stoi(val);
+            else if (key == "item_iou_match_thresh") out.item_iou_match_thresh = std::stof(val);
+            else if (key == "item_tile_enabled") parseBool(val, out.item_tile_enabled);
+            else if (key == "item_tile_rows") out.item_tile_rows = std::stoi(val);
+            else if (key == "item_tile_cols") out.item_tile_cols = std::stoi(val);
+            else if (key == "item_tile_overlap") out.item_tile_overlap = std::stof(val);
+            else if (key == "item_continuous_scan_enabled") parseBool(val, out.item_continuous_scan_enabled);
+            else if (key == "item_timed_scan_enabled") parseBool(val, out.item_timed_scan_enabled);
+            else if (key == "item_closed_scan_duration_ms") out.item_closed_scan_duration_ms = std::stoi(val);
+            else if (key == "item_open_scan_duration_ms") out.item_open_scan_duration_ms = std::stoi(val);
+            else if (key == "session_item_after_delay_ms") out.session_item_after_delay_ms = std::stoi(val);
+            else if (key == "item_diff_use_iou") parseBool(val, out.item_diff_use_iou);
+            else if (key == "item_diff_iou_thresh") out.item_diff_iou_thresh = std::stof(val);
+            else if (key == "inventory_json_path") out.inventory_json_path = val;
+            else if (key == "inventory_reconcile_on_closed_scan")
+                parseBool(val, out.inventory_reconcile_on_closed_scan);
+            else if (key == "inventory_door_diff_update")
+                parseBool(val, out.inventory_door_diff_update);
+            else if (key == "inventory_missing_streak_clear")
+                out.inventory_missing_streak_clear = std::stoi(val);
+            else if (key == "inventory_conf_seen_boost") out.inventory_conf_seen_boost = std::stof(val);
+            else if (key == "inventory_conf_miss_decay") out.inventory_conf_miss_decay = std::stof(val);
+            else if (key == "inventory_confidence_floor") out.inventory_confidence_floor = std::stof(val);
+            else if (key == "inventory_no_hand_scan_no_delete")
+                parseBool(val, out.inventory_no_hand_scan_no_delete);
+            else if (key == "item_infer_during_hand_session")
+                parseBool(val, out.item_infer_during_hand_session);
+            else if (key == "item_hand_infer_stride") out.item_hand_infer_stride = std::stoi(val);
+            else if (key == "item_hand_diff_use_iou") parseBool(val, out.item_hand_diff_use_iou);
+            else if (key == "hand_held_infer_enabled") parseBool(val, out.hand_held_infer_enabled);
+            else if (key == "hand_held_sample_frames") out.hand_held_sample_frames = std::stoi(val);
+            else if (key == "hand_held_vote_min") out.hand_held_vote_min = std::stoi(val);
+            else if (key == "hand_held_min_item_score") out.hand_held_min_item_score = std::stof(val);
+            else if (key == "hand_held_box_expand") out.hand_held_box_expand = std::stof(val);
+            else if (key == "hand_held_min_iou") out.hand_held_min_iou = std::stof(val);
+            else if (key == "item_infer_stride") out.item_infer_stride = std::stoi(val);
+            else if (key == "item_log_interval_ms") out.item_log_interval_ms = std::stoi(val);
+            else if (key == "draw_item_boxes") parseBool(val, out.draw_item_boxes);
         } catch (const std::exception& e) {
             std::cerr << "[config] ignore invalid key=" << key << " val=" << val
                       << " err=" << e.what() << "\n";

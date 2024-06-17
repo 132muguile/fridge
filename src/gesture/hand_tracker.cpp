@@ -331,6 +331,11 @@ void HandTracker::resetGestureState(int track_id) {
     }
 }
 
+void HandTracker::clearAll() {
+    entries_.clear();
+    next_id_ = 1;
+}
+
 bool HandTracker::isNearAnyTrack(const Rect2f& det, int frame_w, int frame_h) const {
     for (const auto& entry : entries_) {
         const Rect2f pred = predictBox(entry->track, frame_w, frame_h);

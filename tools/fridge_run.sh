@@ -22,9 +22,20 @@ fi
 
 "${ROOT}/tools/setup_runtime_deps.sh" "${BUILD}"
 
-# Rebuild only when explicitly requested.
+TARGET="${1}"
+
+# Rebuild only when explicitly requested (--clean-first avoids stale .o after config.hpp changes).
 if [[ "${REBUILD}" == "1" && -f "${BUILD}/Makefile" ]]; then
-  cmake --build "${BUILD}" --target fridge_gesture -j"$(nproc 2>/dev/null || echo 4)" 2>&1 | tail -3
+  echo "[build] clean rebuild target=${TARGET}"
+  cmake --build "${BUILD}" --target "${TARGET}" --clean-first -j"$(nproc 2>/dev/null || echo 4)"
+fi
+
+# ABI safety: if core headers changed but binary is older, force one incremental rebuild.
+ABI_HDR="${ROOT}/include/fridge/core/config.hpp"
+BIN="${BUILD}/${TARGET}"
+if [[ -f "${BIN}" && -f "${ABI_HDR}" && "${ABI_HDR}" -nt "${BIN}" ]]; then
+  echo "[build] ${ABI_HDR} newer than ${TARGET} — rebuilding"
+  cmake --build "${BUILD}" --target "${TARGET}" --clean-first -j"$(nproc 2>/dev/null || echo 4)"
 fi
 
 export LD_LIBRARY_PATH="${BUILD}/deps:${OPENCV}:${RKNN}:${LD_LIBRARY_PATH:-}"

@@ -47,6 +47,12 @@ void AsyncHandDetector::submitDetectFrame(cv::Mat detect_bgr, const DetectFrameP
     cv_.notify_one();
 }
 
+void AsyncHandDetector::clearPending() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_ready_ = false;
+    pending_frame_.release();
+}
+
 bool AsyncHandDetector::consumeIfNew(HandDetectResult& out, DetectFramePrep& prep, uint64_t& seq) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (result_seq_ == 0 || result_seq_ == consumed_seq_) {

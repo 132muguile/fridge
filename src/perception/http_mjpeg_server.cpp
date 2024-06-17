@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -61,25 +62,491 @@ std::string localLanIPv4() {
     return fallback.empty() ? std::string("127.0.0.1") : fallback;
 }
 
-bool requestWantsHtml(const char* req) {
-    if (!req || req[0] == '\0') {
-        return true;
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            default:
+                out += c;
+                break;
+        }
     }
-    if (std::strstr(req, "/stream") != nullptr || std::strstr(req, "/mjpeg") != nullptr) {
-        return false;
-    }
-    if (std::strstr(req, "text/html") != nullptr) {
-        return true;
+    return out;
+}
+
+std::string requestPath(const char* req) {
+    if (!req) {
+        return "/";
     }
     const char* line_end = std::strstr(req, "\r\n");
-    if (!line_end) {
-        return true;
+    const std::string first(line_end ? req : req, line_end ? line_end - req : std::strlen(req));
+    const auto sp = first.find(' ');
+    if (sp == std::string::npos) {
+        return "/";
     }
-    std::string first(req, line_end - req);
-    return first.find("GET / ") != std::string::npos || first.find("GET / HTTP") != std::string::npos;
+    const auto path_start = sp + 1;
+    const auto path_end = first.find(' ', path_start);
+    if (path_end == std::string::npos) {
+        return first.substr(path_start);
+    }
+    return first.substr(path_start, path_end - path_start);
+}
+
+bool requestAcceptsHtml(const char* req) {
+    if (!req) {
+        return false;
+    }
+    for (const char* p = req; p && *p;) {
+        const char* line_end = std::strstr(p, "\r\n");
+        if (line_end == p) {
+            break;
+        }
+        const std::string line(line_end ? p : req, line_end ? line_end - p : std::strlen(p));
+        if (line.size() >= 7 &&
+            (line.rfind("Accept:", 0) == 0 || line.rfind("accept:", 0) == 0)) {
+            return line.find("text/html") != std::string::npos;
+        }
+        if (!line_end) {
+            break;
+        }
+        p = line_end + 2;
+    }
+    return false;
+}
+
+bool sendHttpRedirect(int client, const std::string& location) {
+    std::ostringstream resp;
+    resp << "HTTP/1.1 302 Found\r\n"
+         << "Location: " << location << "\r\n"
+         << "Cache-Control: no-cache\r\n"
+         << "Content-Length: 0\r\n"
+         << "Connection: close\r\n\r\n";
+    const std::string s = resp.str();
+    return sendAll(client, s.c_str(), s.size());
 }
 
 }  // namespace
+
+void HttpMjpegServer::setWebStatus(const HttpMjpegWebStatus& status) {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    web_status_ = status;
+}
+
+void HttpMjpegServer::pushEventJson(const std::string& json_object) {
+    if (json_object.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(events_mutex_);
+    event_log_.push_back(json_object);
+    while (event_log_.size() > kMaxEventLog) {
+        event_log_.pop_front();
+    }
+}
+
+std::string HttpMjpegServer::statusJson() const {
+    HttpMjpegWebStatus s;
+    {
+        std::lock_guard<std::mutex> lock(status_mutex_);
+        s = web_status_;
+    }
+    std::ostringstream os;
+    os << "{\"fsm\":\"" << jsonEscape(s.fsm) << "\""
+       << ",\"door\":\"" << jsonEscape(s.door) << "\""
+       << ",\"infer_paused\":" << (s.infer_paused ? "true" : "false")
+       << ",\"hand_infer_active\":" << (s.hand_infer_active ? "true" : "false")
+       << ",\"item_infer_active\":" << (s.item_infer_active ? "true" : "false")
+       << ",\"item_count\":" << s.item_count << ",\"item_max_score\":" << s.item_max_score
+       << ",\"item_infer_count\":" << s.item_infer_count
+       << ",\"item_ready\":" << (s.item_ready ? "true" : "false")
+       << ",\"session_phase\":\""
+       << jsonEscape(s.session_phase) << "\""
+       << ",\"last_event\":\"" << jsonEscape(s.last_event) << "\""
+       << ",\"gesture\":\"" << jsonEscape(s.gesture) << "\""
+       << ",\"track_count\":" << s.track_count << ",\"dwell_frames\":" << s.dwell_frames
+       << ",\"motion\":" << s.motion_score << ",\"pending_review\":" << s.pending_review
+       << ",\"inventory\":" << (s.inventory_json.empty() ? "[]" : s.inventory_json) << "}";
+    return os.str();
+}
+
+std::string HttpMjpegServer::eventsJson() const {
+    std::lock_guard<std::mutex> lock(events_mutex_);
+    std::ostringstream os;
+    os << "[";
+    bool first = true;
+    for (const auto& e : event_log_) {
+        if (!first) {
+            os << ",";
+        }
+        first = false;
+        os << e;
+    }
+    os << "]";
+    return os.str();
+}
+
+bool HttpMjpegServer::sendHttpResponse(int client, int code, const char* content_type,
+                                      const std::string& body, bool keep_alive) {
+    const char* status = (code == 200) ? "OK" : "Not Found";
+    std::ostringstream resp;
+    resp << "HTTP/1.1 " << code << " " << status << "\r\n"
+         << "Content-Type: " << content_type << "\r\n"
+         << "Cache-Control: no-cache\r\n"
+         << "Access-Control-Allow-Origin: *\r\n"
+         << "Content-Length: " << body.size() << "\r\n"
+         << "Connection: " << (keep_alive ? "keep-alive" : "close") << "\r\n\r\n"
+         << body;
+    const std::string s = resp.str();
+    return sendAll(client, s.c_str(), s.size());
+}
+
+std::string HttpMjpegServer::buildIndexHtml(int port) {
+    (void)port;
+    return R"(<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>冰箱手势监控</title>
+<style>
+:root{
+  --bg:#0f1419;--panel:#1a2332;--border:#2d3a4f;
+  --text:#e7ecf3;--muted:#8b9cb3;--accent:#3d9cf5;
+  --ok:#34d399;--warn:#fbbf24;--err:#f87171;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:var(--bg);color:var(--text);min-height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;justify-content:space-between;
+  padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap}
+header h1{font-size:1rem;font-weight:600;letter-spacing:.02em}
+.header-meta{display:flex;align-items:center;gap:10px;font-size:.85rem;color:var(--muted)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--warn);flex-shrink:0}
+.dot.live{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.dot.err{background:var(--err)}
+main{flex:1;display:grid;grid-template-columns:1fr min(240px,22vw);gap:0;align-items:start}
+@media(max-width:900px){main{grid-template-columns:1fr;grid-template-rows:auto auto}}
+.video-wrap{position:relative;background:#000;display:flex;align-items:center;justify-content:center;
+  justify-self:center;margin:14px auto;overflow:hidden;border-radius:8px;
+  max-width:min(820px,72vw);max-height:min(62vh,calc(100vh - 88px));width:fit-content;height:fit-content}
+@media(max-width:900px){.video-wrap{max-width:96vw;max-height:50vh;margin:10px auto}}
+#stream{display:block;width:auto;height:auto;max-width:min(820px,72vw);
+  max-height:min(62vh,calc(100vh - 88px));object-fit:contain}
+@media(max-width:900px){#stream{max-width:96vw;max-height:50vh}}
+.video-placeholder{position:absolute;inset:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:8px;color:var(--muted);pointer-events:none}
+.video-placeholder.hidden{display:none}
+aside{background:var(--panel);border-left:1px solid var(--border);display:flex;flex-direction:column;
+  max-height:calc(100vh - 52px);overflow:hidden}
+@media(max-width:900px){aside{border-left:none;border-top:1px solid var(--border);max-height:280px}}
+.panel{padding:12px 14px;border-bottom:1px solid var(--border)}
+.panel h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px}
+.status-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.stat{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+.stat label{display:block;font-size:.7rem;color:var(--muted);margin-bottom:2px}
+.stat span{font-size:.95rem;font-weight:600;word-break:break-all}
+.stat.wide{grid-column:1/-1}
+.fsm-inside span{color:var(--ok)}
+.fsm-idle span{color:var(--muted)}
+.events{flex:1;overflow-y:auto;padding:8px 10px;font-size:.82rem;line-height:1.45}
+.event-item{padding:8px 10px;margin-bottom:6px;background:var(--bg);border-radius:8px;
+  border-left:3px solid var(--border)}
+.event-item.enter{border-left-color:var(--ok)}
+.event-item.leave{border-left-color:var(--accent)}
+.event-item.gesture{border-left-color:var(--warn)}
+.event-item .ts{color:var(--muted);font-size:.72rem}
+.event-item .tag{font-weight:600;margin-right:6px}
+.inventory-list{max-height:180px;overflow-y:auto;font-size:.82rem}
+.inv-row{padding:6px 8px;margin-bottom:4px;background:var(--bg);border:1px solid var(--border);border-radius:6px}
+.inv-row.warn{border-color:var(--warn)}
+.inv-row.low-conf .inv-meta{color:var(--warn)}
+.inv-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.inv-row .name{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.inv-row .qty{color:var(--accent);font-weight:700;flex-shrink:0}
+.inv-meta{font-size:.7rem;color:var(--muted);margin-top:3px;display:flex;flex-wrap:wrap;gap:6px 10px}
+.inv-meta .miss{color:var(--warn);font-weight:600}
+.inv-empty{color:var(--muted);padding:8px;font-size:.82rem}
+.inv-hint{font-size:.72rem;color:var(--muted);margin-top:6px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap}
+button{background:var(--bg);color:var(--text);border:1px solid var(--border);
+  border-radius:6px;padding:6px 12px;font-size:.82rem;cursor:pointer}
+button:hover{border-color:var(--accent);color:var(--accent)}
+footer{padding:4px 14px;font-size:.7rem;color:var(--muted);border-top:1px solid var(--border);flex-shrink:0}
+body.sidebar-hidden main{grid-template-columns:1fr 0}
+body.sidebar-hidden aside{display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>冰箱手势 · 实时画面</h1>
+  <div class="header-meta">
+    <span class="dot" id="connDot" title="视频流"></span>
+    <span id="connText">连接中…</span>
+    <span id="hostLabel"></span>
+    <div class="toolbar">
+      <button type="button" id="btnFs">全屏</button>
+      <button type="button" id="btnWide">隐藏侧栏</button>
+      <button type="button" id="btnReload">刷新画面</button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="video-wrap" id="videoWrap">
+    <div class="video-placeholder" id="placeholder">
+      <span>等待视频流…</span>
+      <small>请确认程序已启动且相机正常</small>
+    </div>
+    <img id="stream" src="/stream" alt="live">
+  </div>
+  <aside>
+    <div class="panel">
+      <h2>运行状态</h2>
+      <div class="status-grid">
+        <div class="stat" id="statDoor"><label>门磁</label><span>—</span></div>
+        <div class="stat" id="statFsm"><label>模式</label><span>—</span></div>
+        <div class="stat" id="statItems"><label>物品</label><span>—</span></div>
+        <div class="stat" id="statPhase"><label>阶段</label><span>—</span></div>
+        <div class="stat"><label>跟踪</label><span id="statTracks">0</span></div>
+        <div class="stat"><label>停留帧</label><span id="statDwell">0</span></div>
+        <div class="stat"><label>运动</label><span id="statMotion">0</span></div>
+        <div class="stat wide"><label>最近事件</label><span id="statEvent">—</span></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>冰箱库存</h2>
+      <p class="inv-hint" style="margin:-4px 0 8px">置信度 · 关门连续未见到次数</p>
+      <div class="inventory-list" id="inventoryList"><div class="inv-empty">加载中…</div></div>
+      <div class="inv-hint" id="inventoryHint"></div>
+    </div>
+    <div class="panel" style="flex:1;display:flex;flex-direction:column;min-height:0;border-bottom:none">
+      <h2>事件记录</h2>
+      <div class="events" id="eventLog"><div class="event-item"><span class="ts">等待事件…</span></div></div>
+    </div>
+  </aside>
+</main>
+<footer>视频 <code>/stream</code> · 状态 <code>/api/status</code> · 请使用板子 IP 访问（非 localhost）</footer>
+<script>
+(function(){
+  const stream=document.getElementById('stream');
+  const dot=document.getElementById('connDot');
+  const connText=document.getElementById('connText');
+  const placeholder=document.getElementById('placeholder');
+  const hostLabel=document.getElementById('hostLabel');
+  hostLabel.textContent=location.host;
+
+  const labels={
+    hand_enter:'手进入 ROI',hand_leave:'手离开 ROI',
+    door_open:'门开',door_closed:'门关',
+    session_start:'会话开始',session_end:'会话结束',
+    put_in_candidate:'放入',take_out_candidate:'取出',
+    organize_candidate:'整理',hand_interference:'干扰',
+    put_in_confirmed:'放入确认',take_out_confirmed:'取出确认',
+    put_in_pending:'放入待关门确认',take_out_pending:'取出待关门确认',
+    organize_confirmed:'整理确认',needs_review:'待复核',
+    put_in:'放入',take_out:'取出',organize:'整理',pass_through:'穿过'
+  };
+  const fsmLabels={idle:'空闲',inside:'手在区内',left:'刚离开',item_scan:'物品识别中'};
+  const phaseLabels={boot_idle:'启动待机',first_interaction:'首次交互',item_scan:'关门扫物',operational:'正常运行'};
+  const doorLabels={open:'开',closed:'关',unavailable:'不可用',unknown:'未知'};
+
+  function setConn(live,msg){
+    dot.className='dot'+(live?' live':(msg?' err':''));
+    connText.textContent=msg||(live?'直播中':'连接中…');
+  }
+
+  stream.onload=function(){
+    placeholder.classList.add('hidden');
+    setConn(true,'直播中');
+  };
+  stream.onerror=function(){
+    placeholder.classList.remove('hidden');
+    setConn(false,'流中断');
+    setTimeout(reloadStream,1500);
+  };
+
+  function reloadStream(){
+    stream.src='/stream?t='+Date.now();
+  }
+  document.getElementById('btnReload').onclick=reloadStream;
+
+  document.getElementById('btnFs').onclick=function(){
+    const el=document.getElementById('videoWrap');
+    if(el.requestFullscreen) el.requestFullscreen();
+    else if(el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+  };
+
+  const btnWide=document.getElementById('btnWide');
+  btnWide.onclick=function(){
+    document.body.classList.toggle('sidebar-hidden');
+    btnWide.textContent=document.body.classList.contains('sidebar-hidden')?'显示侧栏':'隐藏侧栏';
+  };
+
+  function fmtEvent(e){
+    const type=e.type||'';
+    const g=e.gesture||'';
+    if(type==='item_snapshot'){
+      const items=e.items||[];
+      const names=items.map(function(it){return (it.class||'?')+' '+Number(it.score||0).toFixed(2);}).join(', ');
+      const tag=e.tag?(' · '+e.tag):'';
+      return '<div class="event-item gesture"><span class="tag">物品识别'+tag+'</span>'
+        +(items.length?(' ×'+items.length+' '+names):' (无)')
+        +'<div class="ts">'+(e.ts?new Date(e.ts).toLocaleTimeString():'')+'</div></div>';
+    }
+    let tag=labels[type]||type;
+    if(g) tag+=(tag?' · ':'')+(labels[g]||g);
+    let cls='event-item';
+    if(type.indexOf('enter')>=0) cls+=' enter';
+    else if(type.indexOf('leave')>=0) cls+=' leave';
+    else if(g) cls+=' gesture';
+    const ts=e.ts?new Date(e.ts).toLocaleTimeString():'';
+    const id=e.track_id!=null?' #'+e.track_id:'';
+    const conf=e.conf!=null&&e.conf<1?' conf='+e.conf.toFixed(2):'';
+    return '<div class="'+cls+'"><span class="tag">'+tag+'</span>'+id+conf+
+      '<div class="ts">'+ts+'</div></div>';
+  }
+
+  function fmtInteraction(e){
+    if(!e.confirmed_event&&!e.item_delta) return fmtEvent(e);
+    const ce=e.confirmed_event||{};
+    const tag=labels[ce.type]||ce.type||'interaction';
+    const cls=e.item_delta&&e.item_delta.length?' gesture':' event-item';
+    let detail='';
+    if(ce.class) detail+=' · '+ce.class;
+    if(ce.quantity) detail+=' ×'+ce.quantity;
+    if(e.item_delta&&e.item_delta.length){
+      detail+=' · Δ '+e.item_delta.map(function(d){return d.class+(d.delta>0?('+'+d.delta):d.delta);}).join(', ');
+    }
+    return '<div class="event-item gesture"><span class="tag">'+tag+'</span>'+detail+
+      '<div class="ts">'+(e.ts?new Date(e.ts).toLocaleTimeString():'')+'</div></div>';
+  }
+
+  function escHtml(s){
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  function renderInventory(list,pending){
+    const el=document.getElementById('inventoryList');
+    const hint=document.getElementById('inventoryHint');
+    if(!list||!list.length){
+      el.innerHTML='<div class="inv-empty">暂无库存记录</div>';
+    }else{
+      el.innerHTML=list.map(function(it){
+        const name=escHtml(it.name||it.category||'?');
+        const qty=it.quantity!=null?it.quantity:0;
+        const conf=it.confidence!=null?Number(it.confidence):null;
+        const streak=it.missing_streak!=null?Number(it.missing_streak):0;
+        const confPct=conf!=null&&!isNaN(conf)?Math.round(conf*100):null;
+        let rowCls='inv-row';
+        if(streak>=2) rowCls+=' warn';
+        else if(conf!=null&&conf<0.45) rowCls+=' low-conf';
+        let meta='<div class="inv-meta">';
+        if(confPct!=null) meta+='<span>置信 '+confPct+'%</span>';
+        if(streak>0) meta+='<span class="miss">关门未见到 ×'+streak+'</span>';
+        else if(confPct!=null) meta+='<span>关门已确认</span>';
+        meta+='</div>';
+        return '<div class="'+rowCls+'"><div class="inv-top"><span class="name">'+name+
+          '</span><span class="qty">×'+qty+'</span></div>'+meta+'</div>';
+      }).join('');
+    }
+    hint.textContent=pending>0?('待关门确认/复核 '+pending+' 条'):'';
+  }
+
+  let lastInvJson='';
+  async function pollStatus(){
+    try{
+      const r=await fetch('/api/status');
+      const s=await r.json();
+      const fsmEl=document.getElementById('statFsm');
+      let modeText='—';
+      if(s.item_infer_active) modeText='物品识别中';
+      else if(s.hand_infer_active) modeText=fsmLabels[s.fsm]||s.fsm||'手势识别';
+      else if(s.infer_paused) modeText='暂停';
+      else modeText=fsmLabels[s.fsm]||s.fsm||'—';
+      fsmEl.querySelector('span').textContent=modeText;
+      fsmEl.className='stat'+(s.item_infer_active?' fsm-inside':(s.fsm==='inside'?' fsm-inside':' fsm-idle'));
+      const doorEl=document.getElementById('statDoor');
+      const doorName=doorLabels[s.door]||s.door||'—';
+      let doorHint='';
+      if(s.item_infer_active) doorHint=' · 物品识别';
+      else if(s.hand_infer_active) doorHint=' · 手势识别';
+      else if(s.infer_paused) doorHint=' · 待机';
+      doorEl.querySelector('span').textContent=doorName+doorHint;
+      doorEl.className='stat'+(s.door==='open'?' fsm-inside':(s.door==='closed'?'':' fsm-idle'));
+      const itemEl=document.getElementById('statItems');
+      if(s.item_infer_active){
+        itemEl.querySelector('span').textContent=(s.item_count??0)+' 个 · max '+
+          (s.item_max_score!=null?Number(s.item_max_score).toFixed(2):'0');
+        itemEl.className='stat fsm-inside';
+      }else if(s.item_ready){
+        itemEl.querySelector('span').textContent='待机';
+        itemEl.className='stat fsm-idle';
+      }else{
+        itemEl.querySelector('span').textContent='未加载';
+        itemEl.className='stat fsm-idle';
+      }
+      const phaseEl=document.getElementById('statPhase');
+      const phaseName=phaseLabels[s.session_phase]||s.session_phase||'—';
+      phaseEl.querySelector('span').textContent=phaseName;
+      phaseEl.className='stat'+(s.session_phase==='item_scan'?' fsm-inside':' fsm-idle');
+      document.getElementById('statTracks').textContent=s.track_count??0;
+      document.getElementById('statDwell').textContent=s.dwell_frames??0;
+      document.getElementById('statMotion').textContent=
+        (s.motion!=null?Number(s.motion).toFixed(3):'0');
+      const evRaw=s.last_event||(s.gesture&&s.gesture!=='none'?s.gesture:'—');
+      let evText=evRaw;
+      if(typeof evRaw==='string'&&evRaw.indexOf('item_scan:')===0){
+        evText='物品识别 ×'+evRaw.split(':')[1];
+      }else{
+        evText=labels[evRaw]||evRaw;
+      }
+      document.getElementById('statEvent').textContent=evText;
+      const inv=s.inventory||[];
+      const invKey=JSON.stringify(inv)+':'+(s.pending_review||0);
+      if(invKey!==lastInvJson){
+        lastInvJson=invKey;
+        renderInventory(inv,s.pending_review||0);
+      }
+    }catch(e){}
+  }
+
+  async function pollEvents(){
+    try{
+      const r=await fetch('/api/events');
+      const list=await r.json();
+      const j=JSON.stringify(list);
+      if(j===lastEventsJson) return;
+      lastEventsJson=j;
+      const log=document.getElementById('eventLog');
+      if(!list.length){
+        log.innerHTML='<div class="event-item"><span class="ts">暂无事件</span></div>';
+        return;
+      }
+      log.innerHTML=list.slice().reverse().map(function(e){
+        return e.confirmed_event||e.item_delta?fmtInteraction(e):fmtEvent(e);
+      }).join('');
+    }catch(e){}
+  }
+
+  pollStatus();pollEvents();
+  setInterval(pollStatus,400);
+  setInterval(pollEvents,600);
+})();
+</script>
+</body>
+</html>)";
+}
 
 bool HttpMjpegServer::start(const std::string& bind_host, int port, int fps, int jpeg_quality) {
     if (running_) {
@@ -94,8 +561,8 @@ bool HttpMjpegServer::start(const std::string& bind_host, int port, int fps, int
     thread_ = std::thread(&HttpMjpegServer::serveLoop, this);
 
     const std::string ip = (bind_host_ == "0.0.0.0") ? localLanIPv4() : bind_host_;
-    std::cout << "[HttpMjpeg] browser: http://" << ip << ":" << port_ << "/\n";
-    std::cout << "[HttpMjpeg] stream:  http://" << ip << ":" << port_ << "/stream\n";
+    std::cout << "[HttpMjpeg] browser: http://" << ip << ":" << port_ << "/  (含侧栏，勿直接开 /stream)\n";
+    std::cout << "[HttpMjpeg] stream:  http://" << ip << ":" << port_ << "/stream  (仅视频)\n";
     return true;
 }
 
@@ -225,25 +692,31 @@ void HttpMjpegServer::serveClient(int client) {
         req[rn] = '\0';
     }
 
-    if (requestWantsHtml(req)) {
-        const std::string body =
-            "<!DOCTYPE html><html><head><meta charset=utf-8>"
-            "<title>Fridge Stream</title>"
-            "<style>body{margin:0;background:#111;color:#eee;text-align:center}"
-            "img{max-width:100%;height:auto}</style></head><body>"
-            "<h3>IMX415 + Hand Detect</h3>"
-            "<img src=\"/stream\" alt=\"stream\">"
-            "<p>If blank, open <a href=\"/stream\">/stream</a> in Firefox</p>"
-            "</body></html>";
-        const std::string resp =
-            "HTTP/1.1 200 OK\r\n"
-            "Content-Type: text/html; charset=utf-8\r\n"
-            "Content-Length: " +
-            std::to_string(body.size()) +
-            "\r\n"
-            "Connection: close\r\n\r\n" +
-            body;
-        sendAll(client, resp.c_str(), resp.size());
+    const std::string path = requestPath(req);
+
+    if (path == "/api/status") {
+        sendHttpResponse(client, 200, "application/json; charset=utf-8", statusJson());
+        ::close(client);
+        return;
+    }
+    if (path == "/api/events") {
+        sendHttpResponse(client, 200, "application/json; charset=utf-8", eventsJson());
+        ::close(client);
+        return;
+    }
+
+    const bool wants_stream =
+        path == "/stream" || path == "/mjpeg" || path.find("/stream?") == 0;
+
+    if (wants_stream && requestAcceptsHtml(req)) {
+        sendHttpRedirect(client, "/");
+        ::close(client);
+        return;
+    }
+
+    if (!wants_stream) {
+        const std::string body = buildIndexHtml(port_);
+        sendHttpResponse(client, 200, "text/html; charset=utf-8", body);
         ::close(client);
         return;
     }
