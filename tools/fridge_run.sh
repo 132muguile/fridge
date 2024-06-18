@@ -30,9 +30,20 @@ if [[ "${REBUILD}" == "1" && -f "${BUILD}/Makefile" ]]; then
   cmake --build "${BUILD}" --target "${TARGET}" --clean-first -j"$(nproc 2>/dev/null || echo 4)"
 fi
 
+# Rebuild when app sources changed (stream/HUD fixes often touch these).
+APP_SRC="${ROOT}/src/application/gesture_app.cpp"
+SESSION_SRC="${ROOT}/src/session/session_controller.cpp"
+BIN="${BUILD}/${TARGET}"
+if [[ -f "${BIN}" && -f "${BUILD}/Makefile" ]]; then
+  if [[ ( -f "${APP_SRC}" && "${APP_SRC}" -nt "${BIN}" ) ||
+        ( -f "${SESSION_SRC}" && "${SESSION_SRC}" -nt "${BIN}" ) ]]; then
+    echo "[build] app sources newer than ${TARGET} — rebuilding"
+    cmake --build "${BUILD}" --target "${TARGET}" -j"$(nproc 2>/dev/null || echo 4)"
+  fi
+fi
+
 # ABI safety: if core headers changed but binary is older, force one incremental rebuild.
 ABI_HDR="${ROOT}/include/fridge/core/config.hpp"
-BIN="${BUILD}/${TARGET}"
 if [[ -f "${BIN}" && -f "${ABI_HDR}" && "${ABI_HDR}" -nt "${BIN}" ]]; then
   echo "[build] ${ABI_HDR} newer than ${TARGET} — rebuilding"
   cmake --build "${BUILD}" --target "${TARGET}" --clean-first -j"$(nproc 2>/dev/null || echo 4)"

@@ -2,7 +2,9 @@
 
 #include "fridge/runtime/rga_preprocess.hpp"
 
+#include <chrono>
 #include <cmath>
+#include <fstream>
 
 #include <opencv2/imgproc.hpp>
 
@@ -36,7 +38,8 @@ cv::Mat cropResizeBgrMaxWidth(const cv::Mat& full, int x, int y, int w, int h, i
     if (cropResizeBgrMat(full, out, x1, y1, crop_w, crop_h, dst_w, dst_h, prefer_rga)) {
         return out;
     }
-    return {};
+    const cv::Mat cropped = full(cv::Rect(x1, y1, crop_w, crop_h));
+    return resizeBgrMaxWidth(cropped, max_width, prefer_rga);
 }
 
 cv::Mat resizeBgrMaxWidth(const cv::Mat& frame, int max_width, bool prefer_rga) {
@@ -125,44 +128,27 @@ DetectFramePrep buildDetectFramePrep(const cv::Mat& frame_bgr, const AppConfig& 
 }
 
 DetectFramePrep buildItemDetectFramePrep(const cv::Mat& frame_bgr, const AppConfig& cfg) {
-    DetectFramePrep prep;
-    if (frame_bgr.empty()) {
-        return prep;
-    }
-
+    AppConfig item_cfg = cfg;
     const int item_max_w =
         cfg.item_detect_max_width > 0 ? cfg.item_detect_max_width : cfg.detect_max_width;
-
-    if (cfg.item_detect_roi_crop) {
-        const Rect2f roi = itemDetectRoiRectFromConfig(frame_bgr.cols, frame_bgr.rows, cfg);
-        const int x1 = static_cast<int>(roi.x1);
-        const int y1 = static_cast<int>(roi.y1);
-        const int x2 = static_cast<int>(roi.x2);
-        const int y2 = static_cast<int>(roi.y2);
-        if (x2 > x1 + 32 && y2 > y1 + 32) {
-            const int map_w = x2 - x1;
-            const int map_h = y2 - y1;
-            prep.bgr = cropResizeBgrMaxWidth(frame_bgr, x1, y1, map_w, map_h, item_max_w,
-                                             cfg.rknn_rga_preprocess);
-            prep.map_w = map_w;
-            prep.map_h = map_h;
-            prep.offset_x = x1;
-            prep.offset_y = y1;
-            prep.detect_w = prep.bgr.cols;
-            prep.detect_h = prep.bgr.rows;
-            finalizeDetectPrepGeometry(prep);
-            return prep;
-        }
+    item_cfg.detect_max_width = item_max_w;
+    DetectFramePrep prep = buildDetectFramePrep(frame_bgr, item_cfg);
+    // #region agent log
+    {
+        std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+        _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"A,E\",\"location\":\"detect_frame_prep.cpp:buildItemDetectFramePrep\","
+            << "\"message\":\"item prep via detect_roi\",\"data\":{\"offset_x\":" << prep.offset_x
+            << ",\"offset_y\":" << prep.offset_y << ",\"map_w\":" << prep.map_w
+            << ",\"map_h\":" << prep.map_h << ",\"detect_w\":" << prep.detect_w
+            << ",\"detect_h\":" << prep.detect_h << ",\"to_map_x\":" << prep.to_map_x
+            << ",\"to_map_y\":" << prep.to_map_y << ",\"bgr_empty\":" << (prep.bgr.empty() ? 1 : 0)
+            << "},\"timestamp\":"
+            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count()
+            << "}\n";
     }
-
-    prep.map_w = frame_bgr.cols;
-    prep.map_h = frame_bgr.rows;
-    prep.offset_x = 0;
-    prep.offset_y = 0;
-    prep.bgr = resizeBgrMaxWidth(frame_bgr, item_max_w, cfg.rknn_rga_preprocess);
-    prep.detect_w = prep.bgr.cols;
-    prep.detect_h = prep.bgr.rows;
-    finalizeDetectPrepGeometry(prep);
+    // #endregion
     return prep;
 }
 

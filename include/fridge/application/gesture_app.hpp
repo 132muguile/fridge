@@ -92,13 +92,16 @@ private:
     void emitFridgeEvent(FridgeEventType type, int64_t timestamp_ms, const std::string& reason = {},
                          int session_id = -1);
     void resetInteractionOnDoorClose();
-    void runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMeta& meta);
+    void runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMeta& meta,
+                                     const SessionGate& sg);
     void runInteractionPipeline(const cv::Mat& frame, const FrameMeta& meta);
     void runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, const SessionGate& sg);
     void submitItemDetectFrame(const cv::Mat& frame);
     void finalizeTimedScanWindows(const FrameMeta& meta);
     SessionGate adjustSessionGate(SessionGate sg, const FrameMeta& meta, DoorState door);
     void updatePreHandStreamStatus(DoorState door, const SessionGate& sg, int64_t timestamp_ms);
+    bool doorClosedForItemScan() const;
+    bool itemInferActiveNow(const SessionGate& sg, int64_t timestamp_ms) const;
     bool processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& meta);
     std::vector<HandTrack> buildHandDrawList(const FrameMeta& meta, bool new_rknn) const;
     void drawHandVisualization(cv::Mat& vis_frame, const std::vector<HandTrack>& draw_list,
@@ -109,7 +112,8 @@ private:
     void onInteractionRecord(const InteractionRecord& record);
     void drawItemDetections(cv::Mat& vis_frame) const;
     void pushHttpEvent(const FridgeEvent& e);
-    void updateHttpStatus(const TrackInteractionUpdate* fsm_out);
+    void updateHttpStatus(const TrackInteractionUpdate* fsm_out,
+                          const SessionGate* gate_override = nullptr);
     void finalizeStreamFrame(cv::Mat& vis_frame);
     void feedHandHeldSession(const FrameMeta& meta, const TrackInteractionUpdate& fsm_out);
     std::vector<HandDetection> last_raw_decode_;
@@ -128,6 +132,8 @@ private:
     int item_infer_counter_ = 0;
     int64_t item_last_log_ms_ = 0;
     uint64_t last_item_consumed_seq_ = 0;
+    SessionGate last_session_gate_{};
+    int64_t last_frame_ts_ms_ = 0;
     std::vector<ItemDetection> last_item_detections_;
     bool shouldLogPost(int raw_high, int after_roi, int after_sanity) const;
 };

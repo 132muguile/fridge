@@ -69,14 +69,11 @@ void SessionController::updateGate(DoorState door) {
     gate_.allow_gesture_candidates = false;
     gate_.allow_item_infer = false;
 
-    auto setContinuousItemInfer = [&]() {
-        if (!cfg_.item_continuous_scan_enabled) {
+    auto setClosedDoorItemInfer = [&]() {
+        if (!cfg_.item_detector_enabled) {
             return;
         }
-        // 关门持续扫物：operational 阶段即可（不再依赖已废弃的 item_scan 阶段）
-        if (door == DoorState::Closed &&
-            (phase_ == SessionBootstrapPhase::Operational ||
-             phase_ == SessionBootstrapPhase::ItemScanAfterClose)) {
+        if (door == DoorState::Closed) {
             gate_.allow_item_infer = true;
         }
     };
@@ -90,7 +87,7 @@ void SessionController::updateGate(DoorState door) {
             gate_.allow_hand_infer = false;
         }
         gate_.allow_gesture_candidates = gate_.allow_hand_infer;
-        setContinuousItemInfer();
+        setClosedDoorItemInfer();
         return;
     }
 
@@ -100,23 +97,26 @@ void SessionController::updateGate(DoorState door) {
         }
         gate_.allow_hand_infer = true;
         gate_.allow_gesture_candidates = true;
-        setContinuousItemInfer();
+        setClosedDoorItemInfer();
         return;
     }
 
     switch (phase_) {
         case SessionBootstrapPhase::BootIdle:
+            setClosedDoorItemInfer();
             break;
         case SessionBootstrapPhase::FirstInteraction:
             gate_.allow_hand_infer = door == DoorState::Open;
             gate_.allow_gesture_candidates = door == DoorState::Open;
+            setClosedDoorItemInfer();
             break;
         case SessionBootstrapPhase::ItemScanAfterClose:
-            setContinuousItemInfer();
+            setClosedDoorItemInfer();
             break;
         case SessionBootstrapPhase::Operational:
             gate_.allow_hand_infer = door == DoorState::Open;
             gate_.allow_gesture_candidates = gate_.allow_hand_infer;
+            setClosedDoorItemInfer();
             break;
         default:
             break;

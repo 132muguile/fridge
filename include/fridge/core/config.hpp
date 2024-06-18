@@ -223,9 +223,9 @@ struct AppConfig {
     int item_tile_rows = 2;
     int item_tile_cols = 2;
     float item_tile_overlap = 0.20f;
-    /** Legacy: continuous item infer while door closed. */
-    bool item_continuous_scan_enabled = false;
-    /** Close: scan N ms for baseline; open: scan M ms then hands. */
+    /** 关门后持续物品识别（开门/手部阶段仍走 item_timed_scan 原逻辑）。 */
+    bool item_continuous_scan_enabled = true;
+    /** Open: 1s item scan then hands; closed: baseline window for inventory reconcile. */
     bool item_timed_scan_enabled = true;
     int item_closed_scan_duration_ms = 10000;
     int item_open_scan_duration_ms = 1000;
@@ -270,6 +270,10 @@ struct AppConfig {
     float object_track_iou_match = 0.35f;
     /** RKNN infer every N frames while door is closed (legacy scan). */
     int item_infer_stride = 4;
+    /** Door-closed continuous monitor infer stride (0 = use item_infer_stride). */
+    int item_closed_infer_stride = 2;
+    /** Min score to draw item boxes (can be lower than item_conf_threshold). */
+    float item_draw_min_score = 0.10f;
     /** JSONL item_snapshot log interval while door closed (ms). */
     int item_log_interval_ms = 2000;
     bool draw_item_boxes = true;

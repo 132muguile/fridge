@@ -616,23 +616,25 @@ body.sidebar-hidden aside{display:none}
       const r=await fetch('/api/status');
       const s=await r.json();
       const fsmEl=document.getElementById('statFsm');
+      const doorClosed=s.door==='closed';
+      const itemActive=!!(s.item_infer_active||(doorClosed&&s.item_ready));
       let modeText='—';
-      if(s.item_infer_active) modeText='物品识别中';
+      if(itemActive) modeText='物品识别中';
       else if(s.hand_infer_active) modeText=fsmLabels[s.fsm]||s.fsm||'手势识别';
       else if(s.infer_paused) modeText='暂停';
       else modeText=fsmLabels[s.fsm]||s.fsm||'—';
       fsmEl.querySelector('span').textContent=modeText;
-      fsmEl.className='stat'+(s.item_infer_active?' fsm-inside':(s.fsm==='inside'?' fsm-inside':' fsm-idle'));
+      fsmEl.className='stat'+(itemActive?' fsm-inside':(s.fsm==='inside'?' fsm-inside':' fsm-idle'));
       const doorEl=document.getElementById('statDoor');
       const doorName=doorLabels[s.door]||s.door||'—';
       let doorHint='';
-      if(s.item_infer_active) doorHint=' · 物品识别';
+      if(itemActive) doorHint=' · 物品识别';
       else if(s.hand_infer_active) doorHint=' · 手势识别';
       else if(s.infer_paused) doorHint=' · 待机';
       doorEl.querySelector('span').textContent=doorName+doorHint;
       doorEl.className='stat'+(s.door==='open'?' fsm-inside':(s.door==='closed'?'':' fsm-idle'));
       const itemEl=document.getElementById('statItems');
-      if(s.item_infer_active){
+      if(itemActive){
         itemEl.querySelector('span').textContent=(s.item_count??0)+' 个 · max '+
           (s.item_max_score!=null?Number(s.item_max_score).toFixed(2):'0');
         itemEl.className='stat fsm-inside';

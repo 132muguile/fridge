@@ -1,6 +1,7 @@
 #include "fridge/vision/item_detector.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 
@@ -213,6 +214,18 @@ std::vector<ItemDetection> ItemDetector::decodeOutput(InferOutput output, int co
     if (classificationChannelsDead(probe)) {
         warnRknnLayoutIssueOnce(warned_dead_conf_, "ItemDetector", cfg_.item_model_path, probe,
                                 RknnLayoutIssue::DeadClassification);
+        // #region agent log
+        {
+            std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+            _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"B\",\"location\":\"item_detector.cpp:dead_classification\","
+                << "\"message\":\"decode skipped dead classification\",\"data\":{\"ch_major_max\":"
+                << probe.ch_major_max << ",\"tensor_max\":" << probe.tensor_max << "},\"timestamp\":"
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count()
+                << "}\n";
+        }
+        // #endregion
         if (count_infer) {
             ++infer_count_;
         }
@@ -221,6 +234,19 @@ std::vector<ItemDetection> ItemDetector::decodeOutput(InferOutput output, int co
     if (bogusBoxMajorScores(probe)) {
         warnRknnLayoutIssueOnce(warned_dead_conf_, "ItemDetector", cfg_.item_model_path, probe,
                                 RknnLayoutIssue::BogusBoxMajor);
+        // #region agent log
+        {
+            std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+            _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"B\",\"location\":\"item_detector.cpp:bogus_box_major\","
+                << "\"message\":\"decode skipped bogus box-major\",\"data\":{\"ch_major_max\":"
+                << probe.ch_major_max << ",\"box_major_max\":" << probe.box_major_max
+                << "},\"timestamp\":"
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count()
+                << "}\n";
+        }
+        // #endregion
         if (count_infer) {
             ++infer_count_;
         }
@@ -256,6 +282,21 @@ std::vector<ItemDetection> ItemDetector::decodeOutput(InferOutput output, int co
     }
 
     last_det_count_ = static_cast<int>(items.size());
+    // #region agent log
+    {
+        std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+        float bx1 = items.empty() ? -1.f : items.front().box.x1;
+        float by1 = items.empty() ? -1.f : items.front().box.y1;
+        _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"B\",\"location\":\"item_detector.cpp:decodeOutput\","
+            << "\"message\":\"item decode result\",\"data\":{\"cols\":" << cols << ",\"rows\":" << rows
+            << ",\"max_score\":" << last_max_score_ << ",\"det_count\":" << items.size()
+            << ",\"first_x1\":" << bx1 << ",\"first_y1\":" << by1 << "},\"timestamp\":"
+            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count()
+            << "}\n";
+    }
+    // #endregion
     return items;
 }
 

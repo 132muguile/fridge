@@ -18,7 +18,7 @@ run_app() {
   echo "============================================"
   echo "  完整页面（含侧栏）: http://${IP:-<board-ip>}:${PORT}/"
   echo "  勿直接打开 /stream — 那只是纯视频，没有侧栏"
-  echo "  Door: infer only when door=open"
+  echo "  Door closed: continuous item detection; open: hand gesture"
   echo "============================================"
   exec "${ROOT}/tools/fridge_run.sh" fridge_gesture \
     --config "${ROOT}/config/default.json" \

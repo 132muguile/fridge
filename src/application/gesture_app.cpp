@@ -14,6 +14,8 @@
 #include "fridge/vision/item_tile_infer.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -24,7 +26,7 @@ namespace fridge {
 namespace {
 
 // Bump when changing logging; must appear in startup line to verify the running binary.
-constexpr const char* kGestureBuildTag = "fridge-gesture-session-v1";
+constexpr const char* kGestureBuildTag = "fridge-gesture-closed-monitor-v3";
 
 const cv::Scalar kGreen(0, 255, 0);
 const cv::Scalar kCyan(255, 255, 0);
@@ -102,6 +104,20 @@ void drawItemBoxes(cv::Mat& img, const std::vector<ItemDetection>& items, float 
         cv::putText(img, label.str(), cv::Point(x1, std::max(18, y1 - 6)),
                     cv::FONT_HERSHEY_SIMPLEX, 0.6, color, 2);
     }
+}
+
+std::vector<ItemDetection> visibleItemsForDraw(const std::vector<ItemDetection>& items,
+                                               const AppConfig& cfg) {
+    const float thr =
+        cfg.item_draw_min_score > 0.f ? cfg.item_draw_min_score : cfg.item_conf_threshold;
+    std::vector<ItemDetection> visible;
+    visible.reserve(items.size());
+    for (const auto& it : items) {
+        if (it.score >= thr) {
+            visible.push_back(it);
+        }
+    }
+    return visible;
 }
 
 void drawDetectPrepRegion(cv::Mat& img, const DetectFramePrep& prep) {
@@ -363,6 +379,7 @@ bool GestureApp::init() {
               << (cfg_.hand_held_infer_enabled ? "on" : "off") << "\n";
     std::cout << "[GestureApp] session bootstrap="
               << (cfg_.session_bootstrap_enabled ? "on" : "off") << " phase=boot_idle\n";
+    std::cout << "[GestureApp] item_closed_monitor=on (door closed -> continuous item infer)\n";
     std::cout << "[GestureApp] detect_quality=" << cfg_.detect_quality_preset
               << " hand_max_w=" << cfg_.detect_max_width
               << " item_max_w=" << cfg_.item_detect_max_width << "\n";
@@ -411,13 +428,24 @@ void GestureApp::pushStream(const cv::Mat& frame) {
     cv::Mat stream = resizeForStream(frame, cfg_.stream_width);
     const float scale =
         frame.cols > 0 ? static_cast<float>(stream.cols) / static_cast<float>(frame.cols) : 1.f;
-    if (cfg_.draw_item_boxes && !last_item_detections_.empty()) {
-        drawItemBoxes(stream, last_item_detections_, scale);
+    if (cfg_.draw_item_boxes) {
+        const auto visible = visibleItemsForDraw(last_item_detections_, cfg_);
+        if (!visible.empty()) {
+            drawItemBoxes(stream, visible, scale);
+        }
     }
     if (cfg_.stream_readable_hud && !stream.empty()) {
+        if (doorClosedForItemScan()) {
+            if (door_sensor_.active()) {
+                stream_status_line1_ =
+                    std::string("door=") + doorStateName(door_sensor_.state());
+            }
+            stream_status_line2_ = std::string("item_scan n=") +
+                                   std::to_string(last_item_detections_.size()) +
+                                   " | closed_monitor | " + kGestureBuildTag;
+        }
         std::string hud_event = last_event_text_;
-        const SessionGate sg = session_.gate();
-        if (sg.allow_item_infer) {
+        if (itemInferActiveNow(last_session_gate_, last_frame_ts_ms_)) {
             hud_event = "item_scan: " + std::to_string(last_item_detections_.size()) + " objects";
         }
         drawReadableStreamHud(stream, stream_status_line1_, stream_status_line2_, hud_event);
@@ -594,6 +622,20 @@ void GestureApp::submitItemDetectFrame(const cv::Mat& frame) {
         return;
     }
     DetectFramePrep prep = buildItemDetectFramePrep(frame, cfg_);
+    // #region agent log
+    {
+        std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+        _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"C\",\"location\":\"gesture_app.cpp:submitItemDetectFrame\","
+            << "\"message\":\"item infer submit\",\"data\":{\"frame_w\":" << frame.cols
+            << ",\"frame_h\":" << frame.rows << ",\"prep_empty\":" << (prep.bgr.empty() ? 1 : 0)
+            << ",\"detect_w\":" << prep.detect_w << ",\"detect_h\":" << prep.detect_h
+            << "},\"timestamp\":"
+            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count()
+            << "}\n";
+    }
+    // #endregion
     if (!prep.bgr.empty()) {
         async_item_detector_.submitDetectFrame(prep.bgr.clone(), prep);
     }
@@ -601,7 +643,7 @@ void GestureApp::submitItemDetectFrame(const cv::Mat& frame) {
 
 void GestureApp::runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta,
                                   const SessionGate& sg) {
-    if (!sg.allow_item_infer || frame.empty()) {
+    if (!itemInferActiveNow(sg, meta.timestamp_ms) || frame.empty()) {
         return;
     }
     if (!async_item_detector_.isReady()) {
@@ -729,22 +771,52 @@ void GestureApp::onInteractionRecord(const InteractionRecord& record) {
     }
 }
 
-void GestureApp::runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMeta& meta) {
-    const SessionGate sg = session_.gate();
-    if (!sg.allow_item_infer || frame.empty()) {
+void GestureApp::runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMeta& meta,
+                                             const SessionGate& sg) {
+    if (frame.empty() || !async_item_detector_.isReady()) {
+        return;
+    }
+    if (!itemInferActiveNow(sg, meta.timestamp_ms)) {
         return;
     }
 
     if (item_scan_ready_ms_ == 0) {
-        item_scan_ready_ms_ = meta.timestamp_ms + cfg_.session_item_scan_delay_ms;
+        item_scan_ready_ms_ = doorClosedForItemScan()
+                                  ? meta.timestamp_ms
+                                  : meta.timestamp_ms + cfg_.session_item_scan_delay_ms;
     }
 
     std::vector<ItemDetection> items;
     DetectFramePrep item_prep;
     uint64_t seq = 0;
     if (async_item_detector_.consumeIfNew(items, item_prep, seq)) {
+        const float pre_x1 = items.empty() ? -1.f : items.front().box.x1;
+        const float pre_y1 = items.empty() ? -1.f : items.front().box.y1;
         mapItemDetectionsToFullFrame(items, item_prep, frame.cols, frame.rows);
+        const float post_x1 = items.empty() ? -1.f : items.front().box.x1;
+        const float post_y1 = items.empty() ? -1.f : items.front().box.y1;
+        // #region agent log
+        {
+            std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+            _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"D\",\"location\":\"gesture_app.cpp:consumeIfNew_closed\","
+                << "\"message\":\"item coord map\",\"data\":{\"count\":" << items.size()
+                << ",\"pre_x1\":" << pre_x1 << ",\"pre_y1\":" << pre_y1
+                << ",\"post_x1\":" << post_x1 << ",\"post_y1\":" << post_y1
+                << ",\"offset_x\":" << item_prep.offset_x << ",\"offset_y\":" << item_prep.offset_y
+                << ",\"to_map_x\":" << item_prep.to_map_x << ",\"to_map_y\":" << item_prep.to_map_y
+                << ",\"full_w\":" << frame.cols << ",\"full_h\":" << frame.rows
+                << "},\"timestamp\":"
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count()
+                << "}\n";
+        }
+        // #endregion
         last_item_detections_ = item_stabilizer_.update(items, cfg_);
+        if (cfg_.item_timed_scan_enabled && item_scan_scheduler_.scanning()) {
+            item_scan_scheduler_.updateRunningSnapshot(
+                filterItemsInInventoryRoi(last_item_detections_, frame.cols, frame.rows, cfg_));
+        }
         last_item_consumed_seq_ = seq;
         session_.setLastItemDetections(last_item_detections_);
     }
@@ -753,7 +825,11 @@ void GestureApp::runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMe
         return;
     }
 
-    const int stride = std::max(1, cfg_.item_infer_stride);
+    const int stride = doorClosedForItemScan()
+                           ? std::max(1, cfg_.item_closed_infer_stride > 0
+                                                ? cfg_.item_closed_infer_stride
+                                                : cfg_.item_infer_stride)
+                           : std::max(1, cfg_.item_infer_stride);
     ++item_infer_counter_;
     if (item_infer_counter_ % stride == 0) {
         submitItemDetectFrame(frame);
@@ -776,15 +852,12 @@ void GestureApp::runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMe
 }
 
 void GestureApp::drawItemDetections(cv::Mat& vis_frame) const {
-    if (!cfg_.draw_item_boxes || last_item_detections_.empty()) {
+    if (!cfg_.draw_item_boxes) {
         return;
     }
-    std::vector<ItemDetection> visible;
-    visible.reserve(last_item_detections_.size());
-    for (const auto& it : last_item_detections_) {
-        if (it.score >= cfg_.item_conf_threshold) {
-            visible.push_back(it);
-        }
+    const auto visible = visibleItemsForDraw(last_item_detections_, cfg_);
+    if (visible.empty()) {
+        return;
     }
     drawItemBoxes(vis_frame, visible);
 }
@@ -800,7 +873,8 @@ void GestureApp::resetInteractionOnDoorClose() {
     last_fsm_state_ = InteractionFsmState::Idle;
 }
 
-void GestureApp::updateHttpStatus(const TrackInteractionUpdate* fsm_out) {
+void GestureApp::updateHttpStatus(const TrackInteractionUpdate* fsm_out,
+                                  const SessionGate* gate_override) {
     if (!use_http_stream_) {
         return;
     }
@@ -819,7 +893,8 @@ void GestureApp::updateHttpStatus(const TrackInteractionUpdate* fsm_out) {
         st.dwell_frames = 0;
         st.motion_score = 0.f;
     }
-    const SessionGate sg = session_.gate();
+    const SessionGate sg = gate_override ? *gate_override : session_.gate();
+    const bool item_active = itemInferActiveNow(sg, last_frame_ts_ms_);
     if (door_sensor_.active()) {
         st.door = doorStateName(door_sensor_.state());
     } else {
@@ -827,13 +902,13 @@ void GestureApp::updateHttpStatus(const TrackInteractionUpdate* fsm_out) {
     }
     st.session_phase = sessionBootstrapPhaseName(sg.phase);
     st.hand_infer_active = sg.allow_hand_infer;
-    st.item_infer_active = sg.allow_item_infer;
+    st.item_infer_active = item_active;
     st.item_count = static_cast<int>(last_item_detections_.size());
     st.item_max_score = async_item_detector_.lastMaxScore();
     st.item_infer_count = static_cast<int>(async_item_detector_.inferCount());
     st.item_ready = async_item_detector_.isReady();
-    st.infer_paused = !sg.allow_hand_infer && !sg.allow_item_infer;
-    if (sg.allow_item_infer) {
+    st.infer_paused = !sg.allow_hand_infer && !item_active;
+    if (item_active) {
         st.fsm = "item_scan";
         st.last_event = "item_scan:" + std::to_string(st.item_count);
     } else if (!sg.allow_gesture_candidates && sg.allow_hand_infer) {
@@ -1041,34 +1116,68 @@ bool GestureApp::shouldSubmitInfer(const cv::Mat& frame) {
     return run;
 }
 
+bool GestureApp::doorClosedForItemScan() const {
+    return cfg_.item_detector_enabled && door_sensor_.active() &&
+           door_sensor_.state() == DoorState::Closed;
+}
+
+bool GestureApp::itemInferActiveNow(const SessionGate& sg, int64_t timestamp_ms) const {
+    return sg.allow_item_infer || doorClosedForItemScan() || item_scan_scheduler_.scanning() ||
+           (cfg_.item_infer_during_hand_session && session_.handItemInferActive(timestamp_ms));
+}
+
 SessionGate GestureApp::adjustSessionGate(SessionGate sg, const FrameMeta& meta, DoorState door) {
-    if (!cfg_.item_timed_scan_enabled) {
-        return sg;
+    if (cfg_.item_timed_scan_enabled) {
+        item_scan_scheduler_.tick(meta.timestamp_ms);
+        finalizeTimedScanWindows(meta);
+        if (item_scan_scheduler_.allowItemInfer(meta.timestamp_ms, door)) {
+            sg.allow_item_infer = true;
+        } else if (cfg_.item_infer_during_hand_session && door == DoorState::Open &&
+                   session_.handItemInferActive(meta.timestamp_ms)) {
+            sg.allow_item_infer = true;
+        }
+        if (door == DoorState::Open && !item_scan_scheduler_.allowHandInfer(meta.timestamp_ms, door)) {
+            sg.allow_hand_infer = false;
+            sg.allow_gesture_candidates = false;
+        }
     }
-    item_scan_scheduler_.tick(meta.timestamp_ms);
-    finalizeTimedScanWindows(meta);
-    if (item_scan_scheduler_.allowItemInfer(meta.timestamp_ms, door)) {
+    const DoorState effective_door =
+        door_sensor_.active() ? door_sensor_.state() : door;
+    if (cfg_.item_detector_enabled && effective_door == DoorState::Closed) {
         sg.allow_item_infer = true;
-    } else if (cfg_.item_infer_during_hand_session && door == DoorState::Open &&
-               session_.handItemInferActive(meta.timestamp_ms)) {
-        sg.allow_item_infer = true;
     }
-    if (door == DoorState::Open && !item_scan_scheduler_.allowHandInfer(meta.timestamp_ms, door)) {
-        sg.allow_hand_infer = false;
-        sg.allow_gesture_candidates = false;
+    // #region agent log
+    {
+        static int64_t last_gate_log_ms = 0;
+        if (meta.timestamp_ms - last_gate_log_ms >= 2000) {
+            last_gate_log_ms = meta.timestamp_ms;
+            std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+            _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"C\",\"location\":\"gesture_app.cpp:adjustSessionGate\","
+                << "\"message\":\"session gate\",\"data\":{\"allow_item_infer\":" << (sg.allow_item_infer ? 1 : 0)
+                << ",\"allow_hand_infer\":" << (sg.allow_hand_infer ? 1 : 0)
+                << ",\"door\":" << static_cast<int>(door)
+                << ",\"continuous_scan\":" << (cfg_.item_continuous_scan_enabled ? 1 : 0)
+                << "},\"timestamp\":"
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count()
+                << "}\n";
+        }
     }
+    // #endregion
     return sg;
 }
 
 void GestureApp::updatePreHandStreamStatus(DoorState door, const SessionGate& sg,
                                            int64_t timestamp_ms) {
+    (void)door;
     if (door_sensor_.active()) {
         stream_status_line1_ = std::string("door=") + doorStateName(door_sensor_.state());
     } else {
         stream_status_line1_ = "door=unavailable";
     }
-    if (sg.allow_item_infer || item_scan_scheduler_.scanning() ||
-        (cfg_.item_infer_during_hand_session && session_.handItemInferActive(timestamp_ms))) {
+    const bool item_active = itemInferActiveNow(sg, timestamp_ms);
+    if (item_active) {
         stream_status_line2_ = std::string("item_scan n=") +
                                std::to_string(last_item_detections_.size());
         if (cfg_.item_timed_scan_enabled && item_scan_scheduler_.scanning()) {
@@ -1076,10 +1185,31 @@ void GestureApp::updatePreHandStreamStatus(DoorState door, const SessionGate& sg
         }
     } else {
         stream_status_line2_ = std::string("phase=") + sessionBootstrapPhaseName(sg.phase);
-        if (!sg.allow_hand_infer) {
+        if (!sg.allow_hand_infer && !item_active) {
             stream_status_line2_ += " | infer=paused";
         }
     }
+    // #region agent log
+    {
+        static int64_t last_hud_log_ms = 0;
+        if (timestamp_ms - last_hud_log_ms >= 2000) {
+            last_hud_log_ms = timestamp_ms;
+            std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
+            _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"C\",\"location\":\"gesture_app.cpp:updatePreHandStreamStatus\","
+                << "\"message\":\"stream hud\",\"data\":{\"item_active\":" << (item_active ? 1 : 0)
+                << ",\"door_closed_scan\":" << (doorClosedForItemScan() ? 1 : 0)
+                << ",\"allow_item_infer\":" << (sg.allow_item_infer ? 1 : 0)
+                << ",\"sensor_door\":" << static_cast<int>(door_sensor_.active()
+                                                               ? door_sensor_.state()
+                                                               : DoorState::Unknown)
+                << ",\"line2\":\"" << stream_status_line2_ << "\"},\"timestamp\":"
+                << std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count()
+                << "}\n";
+        }
+    }
+    // #endregion
 }
 
 bool GestureApp::processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& meta) {
@@ -1402,6 +1532,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     if (!source_->grab(frame, meta)) {
         return false;
     }
+    last_frame_ts_ms_ = meta.timestamp_ms;
 
     vis_frame = frame;
     drawInteractionRoi(vis_frame, cfg_);
@@ -1413,19 +1544,20 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     }
 
     SessionGate sg = adjustSessionGate(session_.gate(), meta, door);
+    last_session_gate_ = sg;
 
     runInteractionPipeline(frame, meta);
 
     if (!sg.allow_hand_infer) {
-        if (cfg_.item_timed_scan_enabled) {
+        if (doorClosedForItemScan() || itemInferActiveNow(sg, meta.timestamp_ms)) {
+            runItemDetectionWhileClosed(frame, meta, sg);
+        } else if (cfg_.item_timed_scan_enabled) {
             runTimedItemScan(frame, meta, sg);
-        } else if (cfg_.item_continuous_scan_enabled) {
-            runItemDetectionWhileClosed(frame, meta);
         }
         drawItemDetections(vis_frame);
         updatePreHandStreamStatus(door, sg, meta.timestamp_ms);
         finalizeStreamFrame(vis_frame);
-        updateHttpStatus(nullptr);
+        updateHttpStatus(nullptr, &sg);
         pushStream(vis_frame);
         return true;
     }
@@ -1434,10 +1566,10 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
         submitHandDetectFrame(frame);
     }
 
-    if (cfg_.item_timed_scan_enabled) {
+    if (doorClosedForItemScan()) {
+        runItemDetectionWhileClosed(frame, meta, sg);
+    } else if (cfg_.item_timed_scan_enabled) {
         runTimedItemScan(frame, meta, sg);
-    } else if (cfg_.item_continuous_scan_enabled) {
-        runItemDetectionWhileClosed(frame, meta);
     }
 
     drawItemDetections(vis_frame);
@@ -1445,7 +1577,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
 
     if (!cfg_.infer_enabled) {
         finalizeStreamFrame(vis_frame);
-        updateHttpStatus(nullptr);
+        updateHttpStatus(nullptr, &sg);
         pushStream(vis_frame);
         return true;
     }
@@ -1469,7 +1601,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     updateHandStreamHud(vis_frame, fsm_out, primary);
 
     finalizeStreamFrame(vis_frame);
-    updateHttpStatus(&fsm_out);
+    updateHttpStatus(&fsm_out, &last_session_gate_);
     pushStream(vis_frame);
     return true;
 }
