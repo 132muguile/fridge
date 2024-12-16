@@ -31,6 +31,19 @@ FridgeEvent EventGate::mapGesture(const GestureResult& g, int64_t ts) const {
     return e;
 }
 
+bool EventGate::acceptLifecycle(InteractionLifecycle lifecycle, int track_id, int64_t timestamp_ms) {
+    if (lifecycle == InteractionLifecycle::None) {
+        return false;
+    }
+    pending_.type = lifecycle == InteractionLifecycle::HandEnter ? FridgeEventType::HandEnter
+                                                                 : FridgeEventType::HandLeave;
+    pending_.gesture = GestureType::None;
+    pending_.confidence = 1.f;
+    pending_.track_id = track_id;
+    pending_.timestamp_ms = timestamp_ms;
+    return true;
+}
+
 bool EventGate::accept(const GestureResult& gesture, int64_t timestamp_ms, bool hand_present) {
     if (waiting_hand_leave_) {
         if (!hand_present) {

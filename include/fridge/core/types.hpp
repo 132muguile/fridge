@@ -114,10 +114,18 @@ struct GestureResult {
 
 enum class FridgeEventType {
     None = 0,
+    HandEnter,
+    HandLeave,
     HandInterference,
     PutInCandidate,
     TakeOutCandidate,
     OrganizeCandidate
+};
+
+enum class InteractionLifecycle {
+    None = 0,
+    HandEnter,
+    HandLeave
 };
 
 struct FridgeEvent {
@@ -139,9 +147,25 @@ inline const char* gestureTypeName(GestureType t) {
     }
 }
 
+inline const char* interactionLifecycleName(InteractionLifecycle e) {
+    switch (e) {
+        case InteractionLifecycle::HandEnter:
+            return "hand_enter";
+        case InteractionLifecycle::HandLeave:
+            return "hand_leave";
+        default:
+            return "none";
+    }
+}
+
 inline const char* fridgeEventTypeName(FridgeEventType t) {
     switch (t) {
-        case FridgeEventType::HandInterference: return "hand_interference";
+        case FridgeEventType::HandEnter:
+            return "hand_enter";
+        case FridgeEventType::HandLeave:
+            return "hand_leave";
+        case FridgeEventType::HandInterference:
+            return "hand_interference";
         case FridgeEventType::PutInCandidate: return "put_in_candidate";
         case FridgeEventType::TakeOutCandidate: return "take_out_candidate";
         case FridgeEventType::OrganizeCandidate: return "organize_candidate";

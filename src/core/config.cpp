@@ -90,6 +90,10 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "box_max_aspect_ratio") out.box_max_aspect_ratio = std::stof(val);
             else if (key == "box_motion_overlap_min") out.box_motion_overlap_min = std::stof(val);
             else if (key == "track_low_max_area_growth") out.track_low_max_area_growth = std::stof(val);
+            else if (key == "track_display_max_width_ratio")
+                out.track_display_max_width_ratio = std::stof(val);
+            else if (key == "track_display_max_height_ratio")
+                out.track_display_max_height_ratio = std::stof(val);
             else if (key == "box_sanity_enable") parseBool(val, out.box_sanity_enable);
             else if (key == "detect_roi_crop") parseBool(val, out.detect_roi_crop);
             else if (key == "detect_center_y_min") out.detect_center_y_min = std::stof(val);
@@ -129,6 +133,10 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "track_require_roi") parseBool(val, out.track_require_roi);
             else if (key == "draw_detection_boxes") parseBool(val, out.draw_detection_boxes);
             else if (key == "track_debug_log") parseBool(val, out.track_debug_log);
+            else if (key == "log_quiet") parseBool(val, out.log_quiet);
+            else if (key == "post_log_verbose") parseBool(val, out.post_log_verbose);
+            else if (key == "infer_submit_log") parseBool(val, out.infer_submit_log);
+            else if (key == "post_log_interval") out.post_log_interval = std::stoi(val);
             else if (key == "decode_debug_dump") parseBool(val, out.decode_debug_dump);
             else if (key == "decode_debug_interval") out.decode_debug_interval = std::stoi(val);
             else if (key == "decode_debug_top_n") out.decode_debug_top_n = std::stoi(val);
@@ -206,13 +214,8 @@ bool loadConfig(const std::string& path, AppConfig& out) {
 }
 
 void logLoadedConfig(const std::string& path, const AppConfig& cfg) {
-    std::cout << "[config] " << path << " model=" << cfg.model_path << " input=" << cfg.input_width
-              << "x" << cfg.input_height << " conf=" << cfg.conf_threshold
-              << " detect_w=" << cfg.detect_max_width << " infer_stride=" << cfg.infer_stride
-              << " bind=" << cfg.stream_bind_host
-              << " stride=" << cfg.infer_stride << " low=" << cfg.low_track_threshold
-              << " visual=" << cfg.visual_tracker << " track_iou=" << cfg.track_iou_thresh
-              << std::endl;
+    std::cout << "[config] " << path << " log="
+              << (cfg.log_quiet && !cfg.post_log_verbose ? "events-only" : "verbose") << "\n";
 }
 
 }  // namespace fridge

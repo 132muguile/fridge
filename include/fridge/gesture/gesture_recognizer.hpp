@@ -14,6 +14,9 @@ struct TrackLeaveSession {
     float first_cy = 0.f;
     float last_cx = 0.f;
     float last_cy = 0.f;
+
+    float deltaCx() const { return last_cx - first_cx; }
+    float deltaCy() const { return last_cy - first_cy; }
 };
 
 class GestureRecognizer {

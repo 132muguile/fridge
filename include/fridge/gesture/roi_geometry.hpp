@@ -21,4 +21,10 @@ bool boxOverlapsRoi(const Rect2f& box, int frame_w, int frame_h, const AppConfig
 // Drop boxes whose center is above min_norm_y (normalized frame height).
 void filterDetectionsByCenterY(std::vector<HandDetection>& dets, int frame_h, float min_norm_y);
 
+bool handCenterInRoi(const Rect2f& box, int frame_w, int frame_h, float roi_x_min, float roi_x_max,
+                     float roi_y_min, float roi_y_max, float margin_norm = 0.f);
+
+void clampBoxMaxSize(Rect2f& box, int frame_w, int frame_h, float max_width_ratio,
+                    float max_height_ratio);
+
 }  // namespace fridge

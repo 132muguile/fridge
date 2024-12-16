@@ -14,6 +14,9 @@
 namespace fridge {
 namespace {
 
+// Bump when changing logging; must appear in startup line to verify the running binary.
+constexpr const char* kGestureBuildTag = "fridge-gesture-events-log-v6";
+
 const cv::Scalar kGreen(0, 255, 0);
 const cv::Scalar kCyan(255, 255, 0);
 const cv::Scalar kYellow(0, 255, 255);
@@ -179,10 +182,6 @@ const HandTrack* pickPrimaryTrack(const std::vector<HandTrack>& tracks, int fram
     return best;
 }
 
-int dwellCount(const HandTrack& t) {
-    return t.zone == HandZone::Inside ? t.inner_streak : t.outer_streak;
-}
-
 }  // namespace
 
 GestureApp::GestureApp(AppConfig cfg)
@@ -194,7 +193,8 @@ GestureApp::GestureApp(AppConfig cfg)
                cfg.fsm_exit_outside_frames, cfg.track_smooth_alpha, cfg.track_hold_frames,
                cfg.track_min_display_frames, cfg.visual_tracker, cfg.visual_fail_limit,
                cfg.rknn_state_limit, cfg.rknn_show_limit, cfg.rknn_lost_limit,
-               cfg.track_low_max_area_growth, cfg.track_debug_log),
+               cfg.track_low_max_area_growth, cfg.track_display_max_width_ratio,
+               cfg.track_display_max_height_ratio, cfg.track_debug_log),
       recognizer_(cfg_),
       interaction_fsm_(cfg_, recognizer_),
       gate_(cfg_) {
@@ -219,10 +219,9 @@ bool GestureApp::init() {
         std::cerr << "[GestureApp] async RKNN init failed, model=" << cfg_.model_path << "\n";
         return false;
     } else {
-        std::cout << "[GestureApp] async RKNN scan/active/trk stride="
-                  << cfg_.infer_stride_idle << "/" << cfg_.infer_stride_active << "/"
-                  << cfg_.infer_stride_track << " debug_draw="
-                  << (cfg_.debug_draw_pipeline ? "on" : "off") << "\n";
+        std::cout << "[GestureApp] " << kGestureBuildTag << " log="
+                  << (cfg_.log_quiet && !cfg_.post_log_verbose ? "events-only" : "verbose")
+                  << "\n";
     }
 
     if (cfg_.stream_enabled) {
@@ -254,6 +253,82 @@ void GestureApp::pushStream(const cv::Mat& frame) {
 }
 
 void GestureApp::setEventCallback(EventCallback cb) { on_event_ = std::move(cb); }
+
+bool GestureApp::shouldLogPost(int raw_high, int after_roi, int after_sanity) const {
+    if (cfg_.log_quiet && !cfg_.post_log_verbose) {
+        return false;
+    }
+    if (cfg_.post_log_verbose || !cfg_.log_quiet) {
+        return true;
+    }
+    const bool any_hand = raw_high > 0 || after_roi > 0 || after_sanity > 0;
+    const bool had_hand =
+        last_post_raw_ > 0 || last_post_roi_ > 0 || last_post_sanity_ > 0;
+    if (!any_hand) {
+        // One line when hand pipeline goes empty; then silence until hand returns.
+        return had_hand;
+    }
+    const int interval = std::max(0, cfg_.post_log_interval);
+    if (interval > 0 && infer_frame_count_ > 0 && infer_frame_count_ % interval == 0) {
+        return true;
+    }
+    if (last_post_raw_ < 0) {
+        return true;
+    }
+    return raw_high != last_post_raw_ || after_roi != last_post_roi_ ||
+           after_sanity != last_post_sanity_;
+}
+
+void GestureApp::emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t timestamp_ms,
+                              const HandTrack* hand) {
+    const bool events_only = cfg_.log_quiet && !cfg_.post_log_verbose;
+
+    if (fsm_out.lifecycle == InteractionLifecycle::HandEnter) {
+        if (events_only) {
+            std::cout << "[event] hand_enter id=" << fsm_out.active_track_id << "\n";
+        }
+        if (gate_.acceptLifecycle(fsm_out.lifecycle, fsm_out.active_track_id, timestamp_ms) &&
+            on_event_) {
+            auto e = gate_.consumePending();
+            if (hand) {
+                e.hand = hand->last;
+            }
+            on_event_(e);
+        }
+    }
+
+    if (fsm_out.lifecycle == InteractionLifecycle::HandLeave) {
+        if (events_only) {
+            std::cout << "[event] hand_leave id=" << fsm_out.active_track_id
+                      << " dwell=" << fsm_out.inside_dwell_frames << "\n";
+        }
+        if (gate_.acceptLifecycle(fsm_out.lifecycle, fsm_out.active_track_id, timestamp_ms) &&
+            on_event_) {
+            auto e = gate_.consumePending();
+            if (hand) {
+                e.hand = hand->last;
+            }
+            on_event_(e);
+        }
+    }
+
+    if (fsm_out.gesture.type != GestureType::None &&
+        gate_.accept(fsm_out.gesture, timestamp_ms, true)) {
+        auto e = gate_.consumePending();
+        if (hand) {
+            e.hand = hand->last;
+        }
+        last_event_text_ = gestureTypeName(e.gesture);
+        if (events_only) {
+            std::cout << "[event] " << gestureTypeName(e.gesture) << " id=" << e.track_id
+                      << "\n";
+        }
+        tracker_.resetGestureState(e.track_id);
+        if (on_event_) {
+            on_event_(e);
+        }
+    }
+}
 
 float GestureApp::roiMotionScore(const cv::Mat& frame) {
     updateRoiMotionMask(frame, cfg_, motion_state_);
@@ -301,7 +376,8 @@ bool GestureApp::shouldSubmitInfer(const cv::Mat& frame) {
     }
 
     static std::string last_logged_tag;
-    if (run && last_rknn_submit_tag_ != last_logged_tag) {
+    if (run && cfg_.infer_submit_log && !cfg_.log_quiet &&
+        last_rknn_submit_tag_ != last_logged_tag) {
         last_logged_tag = last_rknn_submit_tag_;
         std::cout << "[GestureApp] RKNN submit -> " << last_rknn_submit_tag_
                   << " stride=" << effective_infer_stride_ << " mot=" << last_motion_score_
@@ -347,25 +423,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
         mapDetectionsToFullFrame(det.high, det_prep, frame.cols, frame.rows);
         mapDetectionsToFullFrame(det.low, det_prep, frame.cols, frame.rows);
 
-        if (!det.high.empty()) {
-            std::cout << "[post] map det=" << det_prep.detect_w << "x" << det_prep.detect_h
-                      << " src=" << det_prep.map_w << "x" << det_prep.map_h << " full="
-                      << frame.cols << "x" << frame.rows << " scale=(" << det_prep.to_map_x << ","
-                      << det_prep.to_map_y << ") off=(" << det_prep.offset_x << ","
-                      << det_prep.offset_y << ")\n";
-        }
-
         last_mapped_high_ = det.high;
-        for (size_t i = 0; i < det.high.size(); ++i) {
-            const auto& b = det.high[i].box;
-            const float roi_ov = boxOverlapFractionInRoi(
-                b, frame.cols, frame.rows, cfg_.roi_inner_x_min, cfg_.roi_inner_x_max,
-                cfg_.roi_inner_y_min, cfg_.roi_inner_y_max, cfg_.detect_roi_margin);
-            std::cout << "[post] det" << i << " score=" << det.high[i].score << " xyxy=(" << b.x1
-                      << "," << b.y1 << "," << b.x2 << "," << b.y2 << ") roi_ov=" << roi_ov
-                      << " cx_n=" << (frame.cols > 0 ? b.centerX() / frame.cols : 0.f)
-                      << " cy_n=" << (frame.rows > 0 ? b.centerY() / frame.rows : 0.f) << "\n";
-        }
 
         last_raw_decode_ = det.high;
 
@@ -411,35 +469,53 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
             debug_sanity_high_ = det.high;
         }
 
-        std::cout << "[post] raw=" << raw_high << " roi=" << after_roi_high
-                  << " sanity=" << after_sanity_high << " low=" << after_roi_low << " seq=" << seq
-                  << " max=" << det.max_score << " ch_major_max=" << det.ch_major_max
-                  << " box_major_max=" << det.box_major_max << " tensor_max=" << det.tensor_max;
-        if (after_roi_high > 0 && after_sanity_high == 0 && !last_mapped_high_.empty()) {
-            const auto& b = last_mapped_high_[0].box;
-            std::cout << " [sanity-drop] xyxy=(" << b.x1 << "," << b.y1 << "," << b.x2 << ","
-                      << b.y2 << ")";
+        if (!cfg_.log_quiet || cfg_.post_log_verbose) {
+            const bool log_post = shouldLogPost(raw_high, after_roi_high, after_sanity_high);
+            const bool sanity_drop = raw_high > 0 && after_sanity_high == 0;
+            if (log_post || sanity_drop) {
+                if (cfg_.post_log_verbose && !det.high.empty()) {
+                    std::cout << "[post] map det=" << det_prep.detect_w << "x" << det_prep.detect_h
+                              << " src=" << det_prep.map_w << "x" << det_prep.map_h << " full="
+                              << frame.cols << "x" << frame.rows << " scale=(" << det_prep.to_map_x
+                              << "," << det_prep.to_map_y << ") off=(" << det_prep.offset_x << ","
+                              << det_prep.offset_y << ")\n";
+                    for (size_t i = 0; i < det.high.size(); ++i) {
+                        const auto& b = det.high[i].box;
+                        const float roi_ov = boxOverlapFractionInRoi(
+                            b, frame.cols, frame.rows, cfg_.roi_inner_x_min, cfg_.roi_inner_x_max,
+                            cfg_.roi_inner_y_min, cfg_.roi_inner_y_max, cfg_.detect_roi_margin);
+                        std::cout << "[post] det" << i << " score=" << det.high[i].score
+                                  << " xyxy=(" << b.x1 << "," << b.y1 << "," << b.x2 << ","
+                                  << b.y2 << ") roi_ov=" << roi_ov << "\n";
+                    }
+                }
+                std::cout << "[post] seq=" << seq << " raw=" << raw_high << " roi=" << after_roi_high
+                          << " sanity=" << after_sanity_high << " max=" << det.max_score << "\n";
+            }
         }
-        std::cout << "\n";
+
+        last_post_raw_ = raw_high;
+        last_post_roi_ = after_roi_high;
+        last_post_sanity_ = after_sanity_high;
 
         last_det_high_ = det.high;
         cached_tracks_ = tracker_.update(frame, det.high, det.low, meta.width, meta.height, true);
-        std::cout << "[post] tracks_out=" << cached_tracks_.size() << " trk="
-                  << (tracker_.hasLiveTrack() ? 1 : 0) << "\n";
 
         static int zero_det_streak = 0;
-        if (det.high.empty()) {
-            ++zero_det_streak;
-            if (zero_det_streak == 1 || zero_det_streak == cfg_.rknn_show_limit) {
-                std::cout << "[detect] RKNN empty x" << zero_det_streak << " async#"
-                          << async_detector_.inferCount() << "\n";
+        if (!cfg_.log_quiet || cfg_.post_log_verbose) {
+            if (det.high.empty()) {
+                ++zero_det_streak;
+                if (zero_det_streak == 1 || zero_det_streak == cfg_.rknn_show_limit) {
+                    std::cout << "[detect] RKNN empty x" << zero_det_streak << " async#"
+                              << async_detector_.inferCount() << "\n";
+                }
+            } else {
+                if (zero_det_streak > 0) {
+                    std::cout << "[detect] RKNN hand back after " << zero_det_streak
+                              << " empty inferences\n";
+                }
+                zero_det_streak = 0;
             }
-        } else {
-            if (zero_det_streak > 0) {
-                std::cout << "[detect] RKNN hand back after " << zero_det_streak
-                          << " empty inferences\n";
-            }
-            zero_det_streak = 0;
         }
     } else {
         cached_tracks_ = tracker_.update(frame, {}, {}, meta.width, meta.height, false);
@@ -463,6 +539,23 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
                                        }),
                         draw_list.end());
     }
+    draw_list.erase(
+        std::remove_if(draw_list.begin(), draw_list.end(),
+                       [&](const HandTrack& t) {
+                           const Rect2f b =
+                               t.has_smoothed_box ? t.smoothed_box : t.last.box;
+                           if (!handCenterInRoi(b, meta.width, meta.height, cfg_.roi_inner_x_min,
+                                                cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
+                                                cfg_.roi_inner_y_max, cfg_.detect_roi_margin)) {
+                               return true;
+                           }
+                           return boxOverlapFractionInRoi(
+                                      b, meta.width, meta.height, cfg_.roi_inner_x_min,
+                                      cfg_.roi_inner_x_max, cfg_.roi_inner_y_min,
+                                      cfg_.roi_inner_y_max, cfg_.detect_roi_margin) <=
+                                  cfg_.roi_outside_overlap;
+                       }),
+        draw_list.end());
     if (cfg_.max_display_hands > 0 &&
         static_cast<int>(draw_list.size()) > cfg_.max_display_hands) {
         const HandTrack* primary = pickPrimaryTrack(draw_list, meta.width, meta.height, cfg_);
@@ -518,42 +611,52 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
         }
     }
 
-    const HandTrack* stable = pickStableTrack(cached_tracks_, frame.cols, frame.rows, cfg_);
     const auto fsm_out =
-        interaction_fsm_.update(stable, frame.cols, frame.rows);
+        interaction_fsm_.update(cached_tracks_, frame.cols, frame.rows);
     last_fsm_state_ = fsm_out.state;
 
-    if (fsm_out.gesture.type != GestureType::None) {
-        const HandTrack* event_track = stable;
-        if (!event_track) {
-            for (const auto& t : cached_tracks_) {
-                if (t.id == fsm_out.gesture.track_id) {
-                    event_track = &t;
-                    break;
-                }
-            }
+    const HandTrack* fsm_hand = nullptr;
+    for (const auto& t : cached_tracks_) {
+        if (t.id == fsm_out.active_track_id) {
+            fsm_hand = &t;
+            break;
         }
-        if (event_track) {
-            const auto& b = event_track->last.box;
-            cv::putText(vis_frame, gestureTypeName(fsm_out.gesture.type),
-                        cv::Point(static_cast<int>(b.x1), static_cast<int>(b.y2) + 20),
-                        cv::FONT_HERSHEY_SIMPLEX, 0.7, kGreen, 2);
-        }
-        if (gate_.accept(fsm_out.gesture, meta.timestamp_ms, stable != nullptr)) {
-            auto event = gate_.consumePending();
-            if (event_track) {
-                event.hand = event_track->last;
-            }
-            last_event_text_ = gestureTypeName(event.gesture);
-            interaction_fsm_.reset();
-            tracker_.resetGestureState(event.track_id);
-            if (on_event_) {
-                on_event_(event);
+    }
+    if (!fsm_hand) {
+        fsm_hand = pickStableTrack(cached_tracks_, frame.cols, frame.rows, cfg_);
+    }
+
+    if (fsm_out.lifecycle == InteractionLifecycle::HandEnter) {
+        last_event_text_ = "hand_enter";
+    } else if (fsm_out.lifecycle == InteractionLifecycle::HandLeave) {
+        last_event_text_ = "hand_leave";
+        if (fsm_out.gesture.type != GestureType::None) {
+            const auto& b = fsm_hand ? fsm_hand->last.box : Rect2f{};
+            if (fsm_hand) {
+                cv::putText(vis_frame, gestureTypeName(fsm_out.gesture.type),
+                            cv::Point(static_cast<int>(b.x1), static_cast<int>(b.y2) + 20),
+                            cv::FONT_HERSHEY_SIMPLEX, 0.7, kGreen, 2);
             }
         }
     }
+    emitFsmEvent(fsm_out, meta.timestamp_ms, fsm_hand);
 
     if (primary) {
+        if (primary->zone != last_hud_zone_) {
+            if (cfg_.log_quiet && !cfg_.post_log_verbose) {
+                if (primary->zone == HandZone::Inside) {
+                    std::cout << "[zone] enter id=" << primary->id << "\n";
+                } else if (last_hud_zone_ == HandZone::Inside) {
+                    std::cout << "[zone] leave id=" << primary->id << "\n";
+                }
+            } else if (primary->id != last_hud_track_id_ || primary->zone != last_hud_zone_) {
+                std::cout << "[zone] id=" << primary->id << " "
+                          << handZoneName(last_hud_zone_) << " -> "
+                          << handZoneName(primary->zone) << "\n";
+            }
+            last_hud_zone_ = primary->zone;
+            last_hud_track_id_ = primary->id;
+        }
         std::ostringstream hud;
         hud << "id=" << primary->id << " q=" << trackQualityName(primary->quality)
             << " zone=" << handZoneName(primary->zone) << " ov=" << primary->roi_overlap

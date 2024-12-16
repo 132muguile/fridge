@@ -142,8 +142,16 @@ HandDetectResult HandDetector::detect(const cv::Mat& bgr) {
     const bool near_miss =
         result.high.empty() && result.max_score > 0.f && result.max_score < cfg_.conf_threshold;
     const bool state_change = result.high.empty() != last_had_dets_;
+    bool log_infer = false;
+    if (cfg_.log_quiet) {
+        log_infer = false;
+    } else {
+        log_infer =
+            periodic || startup || zero_scores || layout_mismatch || near_miss || state_change;
+    }
 
-    if (periodic || startup || zero_scores || layout_mismatch || near_miss || state_change) {
+    if (log_infer && !cfg_.log_quiet) {
+        // verbose infer logs only with --verbose or log_quiet=false
         std::cout << "[HandDetector] infer#" << infer_count_ << " high=" << result.high.size()
                   << " low=" << result.low.size() << " max=" << result.max_score
                   << " ch_major_max=" << probe.ch_major_max

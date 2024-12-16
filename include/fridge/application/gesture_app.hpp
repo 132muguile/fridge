@@ -63,12 +63,21 @@ private:
     std::vector<HandDetection> last_det_high_;
     std::vector<HandDetection> last_mapped_high_;
     InteractionFsmState last_fsm_state_ = InteractionFsmState::Idle;
+    HandZone last_hud_zone_ = HandZone::Unknown;
+    int last_hud_track_id_ = -1;
+    void emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t timestamp_ms,
+                      const HandTrack* hand);
     std::vector<HandDetection> last_raw_decode_;
     std::vector<HandDetection> debug_raw_high_;
     std::vector<HandDetection> debug_roi_high_;
     std::vector<HandDetection> debug_sanity_high_;
     DetectFramePrep debug_prep_;
     uint64_t debug_prep_seq_ = 0;
+
+    int last_post_raw_ = -1;
+    int last_post_roi_ = -1;
+    int last_post_sanity_ = -1;
+    bool shouldLogPost(int raw_high, int after_roi, int after_sanity) const;
 };
 
 }  // namespace fridge

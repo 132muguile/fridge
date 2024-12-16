@@ -15,17 +15,26 @@ const HandTrack* pickStableTrack(const std::vector<HandTrack>& tracks, int frame
 
 struct TrackInteractionUpdate {
     InteractionFsmState state = InteractionFsmState::Idle;
+    InteractionFsmState prev_state = InteractionFsmState::Idle;
     bool state_changed = false;
+    InteractionLifecycle lifecycle = InteractionLifecycle::None;
     GestureResult gesture;
     int inside_dwell_frames = 0;
     int active_track_id = -1;
+    float traj_start_cx = 0.f;
+    float traj_start_cy = 0.f;
+    float traj_end_cx = 0.f;
+    float traj_end_cy = 0.f;
 };
+
+const HandTrack* pickFsmTrack(const std::vector<HandTrack>& tracks, const HandTrack* stable,
+                            InteractionFsmState fsm_state, int active_track_id);
 
 class TrackInteractionFsm {
 public:
     explicit TrackInteractionFsm(const AppConfig& cfg, const GestureRecognizer& recognizer);
 
-    TrackInteractionUpdate update(const HandTrack* stable_track, int frame_w, int frame_h);
+    TrackInteractionUpdate update(const std::vector<HandTrack>& tracks, int frame_w, int frame_h);
 
     void reset();
     InteractionFsmState state() const { return state_; }

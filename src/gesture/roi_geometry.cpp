@@ -48,6 +48,44 @@ bool boxOverlapsRoi(const Rect2f& box, int frame_w, int frame_h, const AppConfig
                                    cfg.roi_inner_y_min, cfg.roi_inner_y_max, m) >= thr;
 }
 
+bool handCenterInRoi(const Rect2f& box, int frame_w, int frame_h, float roi_x_min, float roi_x_max,
+                     float roi_y_min, float roi_y_max, float margin_norm) {
+    if (frame_w <= 0 || frame_h <= 0) {
+        return false;
+    }
+    const float m = std::max(0.f, margin_norm);
+    const float cx = box.centerX() / static_cast<float>(frame_w);
+    const float cy = box.centerY() / static_cast<float>(frame_h);
+    return cx >= roi_x_min - m && cx <= roi_x_max + m && cy >= roi_y_min - m &&
+           cy <= roi_y_max + m;
+}
+
+void clampBoxMaxSize(Rect2f& box, int frame_w, int frame_h, float max_width_ratio,
+                    float max_height_ratio) {
+    if (frame_w <= 0 || frame_h <= 0) {
+        return;
+    }
+    const float max_w = std::max(8.f, max_width_ratio * static_cast<float>(frame_w));
+    const float max_h = std::max(8.f, max_height_ratio * static_cast<float>(frame_h));
+    float w = box.width();
+    float h = box.height();
+    if (w <= max_w && h <= max_h) {
+        return;
+    }
+    const float sx = w > max_w ? max_w / w : 1.f;
+    const float sy = h > max_h ? max_h / h : 1.f;
+    const float s = std::min(sx, sy);
+    const float cx = box.centerX();
+    const float cy = box.centerY();
+    w *= s;
+    h *= s;
+    box = {cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f};
+    box.x1 = std::max(0.f, box.x1);
+    box.y1 = std::max(0.f, box.y1);
+    box.x2 = std::min(static_cast<float>(frame_w - 1), box.x2);
+    box.y2 = std::min(static_cast<float>(frame_h - 1), box.y2);
+}
+
 void filterDetectionsByCenterY(std::vector<HandDetection>& dets, int frame_h, float min_norm_y) {
     if (frame_h <= 0 || min_norm_y <= 0.f) {
         return;

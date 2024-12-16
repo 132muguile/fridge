@@ -32,7 +32,8 @@ void printUsage(const char* prog) {
               << "       [--preview] [--no-display]\n"
               << "       [--stream] [--stream-host IP] [--stream-port N]\n"
               << "  Local: ./tools/fridge_hand_fridge.sh  (window hand_fridge)\n"
-              << "  Stream: ./tools/fridge_stream.sh --no-display\n";
+              << "  Stream: ./tools/fridge_stream.sh --no-display\n"
+              << "  Logs: events-only by default; add --verbose for [post]/infer logs\n";
 }
 
 cv::Mat makeDisplayFrame(const cv::Mat& vis, int max_width) {
@@ -59,6 +60,7 @@ int main(int argc, char** argv) {
     std::string cli_stream_host;
     int cli_stream_port = -1;
     bool cli_preview = false;
+    bool cli_verbose = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -88,6 +90,8 @@ int main(int argc, char** argv) {
                 std::cerr << "[error] invalid --stream-port\n";
                 return 1;
             }
+        } else if (arg == "--verbose") {
+            cli_verbose = true;
         } else if (arg == "--help" || arg == "-h") {
             printUsage(argv[0]);
             return 0;
@@ -118,6 +122,15 @@ int main(int argc, char** argv) {
     if (cli_no_display) {
         cfg.show_window = false;
     }
+    if (!cli_verbose) {
+        cfg.log_quiet = true;
+        cfg.post_log_verbose = false;
+        cfg.infer_submit_log = false;
+    }
+
+    std::cerr << "[fridge_gesture] build=fridge-gesture-events-log-v6"
+              << " log=" << (cfg.log_quiet && !cfg.post_log_verbose ? "events-only" : "verbose")
+              << " config=" << config_path << "\n";
 
     fridge::GestureApp app(cfg);
     if (!app.init()) {
@@ -141,15 +154,24 @@ int main(int argc, char** argv) {
         }
     }
 
-    app.setEventCallback([&event_jsonl](const fridge::FridgeEvent& e) {
-        std::cout << "[event] " << fridge::fridgeEventTypeName(e.type) << " gesture="
-                  << fridge::gestureTypeName(e.gesture) << " conf=" << e.confidence
-                  << " track=" << e.track_id << " ts=" << e.timestamp_ms << std::endl;
+    app.setEventCallback([&cfg, &event_jsonl](const fridge::FridgeEvent& e) {
+        const bool events_only = cfg.log_quiet && !cfg.post_log_verbose;
+        if (!events_only) {
+            std::cout << "[event] " << fridge::fridgeEventTypeName(e.type) << " gesture="
+                      << fridge::gestureTypeName(e.gesture) << " conf=" << e.confidence
+                      << " track=" << e.track_id << " ts=" << e.timestamp_ms << std::endl;
+        }
         if (event_jsonl) {
-            event_jsonl << "{\"ts\":" << e.timestamp_ms << ",\"event\":\""
-                        << fridge::gestureTypeName(e.gesture) << "\",\"type\":\""
-                        << fridge::fridgeEventTypeName(e.type) << "\",\"track_id\":"
-                        << e.track_id << ",\"conf\":" << e.confidence << "}\n";
+            const char* gesture =
+                e.gesture != fridge::GestureType::None ? fridge::gestureTypeName(e.gesture)
+                                                       : "";
+            event_jsonl << "{\"ts\":" << e.timestamp_ms << ",\"type\":\""
+                        << fridge::fridgeEventTypeName(e.type) << "\"";
+            if (gesture[0] != '\0') {
+                event_jsonl << ",\"gesture\":\"" << gesture << "\"";
+            }
+            event_jsonl << ",\"track_id\":" << e.track_id << ",\"conf\":" << e.confidence
+                        << "}\n";
             event_jsonl.flush();
         }
     });

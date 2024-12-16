@@ -21,6 +21,8 @@ struct AppConfig {
     float box_max_aspect_ratio = 3.5f;
     float box_motion_overlap_min = 0.f;
     float track_low_max_area_growth = 1.35f;
+    float track_display_max_width_ratio = 0.32f;
+    float track_display_max_height_ratio = 0.38f;
     bool box_sanity_enable = true;
     bool detect_roi_crop = true;
     float detect_center_y_min = 0.40f;
@@ -54,7 +56,11 @@ struct AppConfig {
     float detect_roi_overlap_min = 0.20f;
     bool track_require_roi = false;
     bool draw_detection_boxes = true;
-    bool track_debug_log = true;
+    bool track_debug_log = false;
+    bool log_quiet = true;
+    bool post_log_verbose = false;
+    bool infer_submit_log = false;
+    int post_log_interval = 0;
     bool decode_debug_dump = false;
     int decode_debug_interval = 30;
     int decode_debug_top_n = 5;

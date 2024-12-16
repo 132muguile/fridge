@@ -9,6 +9,7 @@ class EventGate {
 public:
     explicit EventGate(const AppConfig& cfg);
 
+    bool acceptLifecycle(InteractionLifecycle lifecycle, int track_id, int64_t timestamp_ms);
     bool accept(const GestureResult& gesture, int64_t timestamp_ms, bool hand_present);
     FridgeEvent consumePending();
 

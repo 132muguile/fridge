@@ -41,7 +41,8 @@ public:
                 int zone_exit_frames, float smooth_alpha, int hold_frames, int min_display_frames,
                 const std::string& visual_tracker = "corr", int visual_fail_limit = 15,
                 int rknn_state_limit = 12, int rknn_show_limit = 20, int rknn_lost_limit = 30,
-                float low_max_area_growth = 1.35f, bool track_debug_log = false);
+                float low_max_area_growth = 1.35f, float track_display_max_width_ratio = 0.32f,
+                float track_display_max_height_ratio = 0.38f, bool track_debug_log = false);
 
     static bool isGestureTrusted(const HandTrack& track, int rknn_state_limit);
 
@@ -77,7 +78,8 @@ private:
         int visual_fail = 0;
     };
 
-    void updateZone(HandTrack& track, float roi_overlap_frac);
+    void updateZone(HandTrack& track, float roi_overlap_frac, bool center_in_roi);
+    void clampTrackBoxSize(HandTrack& track, int frame_w, int frame_h) const;
     void smoothBox(HandTrack& track, const Rect2f& measured);
     static float iou(const Rect2f& a, const Rect2f& b);
     static Rect2f predictBox(const HandTrack& track, int frame_w, int frame_h);
@@ -97,6 +99,8 @@ private:
                           const std::vector<bool>& used, int frame_w, int frame_h) const;
     bool centerInRoi(const Rect2f& box, int frame_w, int frame_h, float margin = 0.f) const;
     bool boxOkForTrack(const Rect2f& box, int frame_w, int frame_h, float margin = -1.f) const;
+    bool boxOutsideInteractionRoi(const Rect2f& box, int frame_w, int frame_h) const;
+    static bool clampVisualBoxGrowth(const Rect2f& prev, Rect2f& measured, float max_area_scale);
 
     std::vector<std::unique_ptr<TrackEntry>> entries_;
 
@@ -107,6 +111,8 @@ private:
     int rknn_show_limit_ = 20;
     int rknn_lost_limit_ = 30;
     float low_max_area_growth_ = 1.35f;
+    float track_display_max_width_ratio_ = 0.32f;
+    float track_display_max_height_ratio_ = 0.38f;
     int max_missed_frames_;
     int hold_frames_;
     int min_display_frames_;
