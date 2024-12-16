@@ -1,0 +1,134 @@
+cmake_minimum_required(VERSION 3.16)
+project(fridge VERSION 0.2.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+include(FridgeDeps)
+
+# ---------------------------------------------------------------------------
+# Layer 1: core (types, config)
+# ---------------------------------------------------------------------------
+add_library(fridge_core
+    src/core/config.cpp
+)
+target_include_directories(fridge_core PUBLIC ${CMAKE_SOURCE_DIR}/include)
+
+# ---------------------------------------------------------------------------
+# Layer 2: runtime (RKNN NPU inference, engine abstraction)
+# ---------------------------------------------------------------------------
+add_library(fridge_runtime
+    src/runtime/rknn/rknn_model.cpp
+    src/runtime/rknn/rknn_engine.cpp
+    src/vision/debug_image_save.cpp
+)
+target_include_directories(fridge_runtime
+    PUBLIC ${CMAKE_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS}
+)
+target_link_libraries(fridge_runtime PUBLIC fridge_core ${FRIDGE_OPENCV_CORE_LIBS})
+fridge_link_rknn(fridge_runtime)
+
+# ---------------------------------------------------------------------------
+# Layer 3: vision (decoders + detectors, depends on runtime)
+# ---------------------------------------------------------------------------
+add_library(fridge_vision
+    src/vision/yolo_v8_decoder.cpp
+    src/vision/hand_detector.cpp
+    src/vision/async_hand_detector.cpp
+    src/vision/hand_box_filter.cpp
+    src/vision/detect_frame_prep.cpp
+)
+target_include_directories(fridge_vision PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(fridge_vision PUBLIC fridge_runtime pthread)
+
+# ---------------------------------------------------------------------------
+# Layer 4: perception / gesture / event / inventory
+# ---------------------------------------------------------------------------
+add_library(fridge_perception
+    src/perception/camera_source.cpp
+    src/perception/http_mjpeg_server.cpp
+    src/perception/jpeg_encode.cpp
+)
+
+add_library(fridge_perception_video src/perception/video_source.cpp)
+target_link_libraries(fridge_perception_video PUBLIC
+    fridge_perception
+    ${FRIDGE_OPENCV_VIDEOIO_PATCHED}
+)
+add_dependencies(fridge_perception_video fridge_runtime_deps)
+target_link_options(fridge_perception_video PRIVATE -Wl,--allow-shlib-undefined)
+target_include_directories(fridge_perception PUBLIC ${CMAKE_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(fridge_perception PUBLIC
+    fridge_core
+    pthread
+    ${FRIDGE_OPENCV_CORE_LIBS}
+)
+fridge_link_jpeg(fridge_perception)
+
+add_library(fridge_perception_udp src/perception/host_stream_publisher.cpp)
+target_include_directories(fridge_perception_udp PUBLIC ${CMAKE_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(fridge_perception_udp PUBLIC
+    fridge_perception
+    ${FRIDGE_OPENCV_VIDEOIO_PATCHED}
+)
+add_dependencies(fridge_perception_udp fridge_runtime_deps)
+target_link_options(fridge_perception_udp PRIVATE -Wl,--allow-shlib-undefined)
+
+add_library(fridge_gesture_logic
+    src/gesture/hand_tracker.cpp
+    src/gesture/gesture_recognizer.cpp
+    src/gesture/roi_geometry.cpp
+    src/gesture/track_interaction_fsm.cpp
+)
+target_include_directories(fridge_gesture_logic PUBLIC ${CMAKE_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(fridge_gesture_logic PUBLIC fridge_core ${FRIDGE_OPENCV_CORE_LIBS}
+    ${FRIDGE_OPENCV_VIDEO_LIB})
+
+add_library(fridge_event
+    src/event/event_gate.cpp
+)
+target_include_directories(fridge_event PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(fridge_event PUBLIC fridge_core)
+
+add_library(fridge_inventory
+    src/inventory/inventory_store.cpp
+)
+target_include_directories(fridge_inventory PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(fridge_inventory PUBLIC fridge_core)
+
+# ---------------------------------------------------------------------------
+# Layer 5: application (business orchestration)
+# ---------------------------------------------------------------------------
+add_library(fridge_application
+    src/application/gesture_app.cpp
+)
+target_include_directories(fridge_application PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(fridge_application PUBLIC
+    fridge_vision
+    fridge_perception
+    fridge_perception_video
+    fridge_perception_udp
+    fridge_gesture_logic
+    fridge_event
+    ${FRIDGE_OPENCV_CORE_LIBS}
+)
+
+# ---------------------------------------------------------------------------
+# Executable
+# ---------------------------------------------------------------------------
+add_executable(fridge_gesture apps/fridge_gesture_main.cpp)
+target_link_libraries(fridge_gesture PRIVATE fridge_application pthread)
+fridge_link_opencv_display(fridge_gesture)
+add_dependencies(fridge_gesture fridge_runtime_deps)
+
+add_executable(fridge_camera_preview apps/fridge_camera_preview.cpp)
+target_link_libraries(fridge_camera_preview PRIVATE fridge_application pthread)
+target_link_options(fridge_camera_preview PRIVATE -Wl,--allow-shlib-undefined)
+set_target_properties(fridge_camera_preview PROPERTIES
+    BUILD_RPATH "${CMAKE_BINARY_DIR}/deps;${FRIDGE_OPENCV_LIB_DIR};${FRIDGE_RKNN_ROOT}/lib"
+)
+add_dependencies(fridge_camera_preview fridge_runtime_deps)
+
+install(TARGETS fridge_gesture fridge_camera_preview RUNTIME DESTINATION bin)
+install(DIRECTORY config/ DESTINATION share/fridge/config)

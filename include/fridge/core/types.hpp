@@ -1,0 +1,152 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace fridge {
+
+struct Rect2f {
+    float x1 = 0.f;
+    float y1 = 0.f;
+    float x2 = 0.f;
+    float y2 = 0.f;
+
+    float width() const { return x2 - x1; }
+    float height() const { return y2 - y1; }
+    float centerX() const { return (x1 + x2) * 0.5f; }
+    float centerY() const { return (y1 + y2) * 0.5f; }
+    float area() const { return width() * height(); }
+};
+
+struct HandDetection {
+    int class_id = 0;
+    float score = 0.f;
+    Rect2f box;
+};
+
+// hand_fridge：手是否在交互区（青色矩形）内
+enum class HandZone {
+    Unknown = 0,
+    Outside,
+    Inside
+};
+
+enum class TrackQuality {
+    Detected = 0,
+    Tracked,
+    Predicted,
+    Stale,
+    Lost
+};
+
+inline const char* trackQualityName(TrackQuality q) {
+    switch (q) {
+        case TrackQuality::Detected:
+            return "det";
+        case TrackQuality::Tracked:
+            return "trk";
+        case TrackQuality::Predicted:
+            return "pred";
+        case TrackQuality::Stale:
+            return "stale";
+        default:
+            return "lost";
+    }
+}
+
+inline bool trackQualityTrustsRknn(TrackQuality q) {
+    return q == TrackQuality::Detected;
+}
+
+inline bool trackQualityTrustsTracker(TrackQuality q) {
+    return q == TrackQuality::Detected || q == TrackQuality::Tracked;
+}
+
+enum class InteractionFsmState {
+    Idle = 0,
+    HandInside,
+    HandLeft
+};
+
+inline const char* interactionFsmStateName(InteractionFsmState s) {
+    switch (s) {
+        case InteractionFsmState::HandInside:
+            return "inside";
+        case InteractionFsmState::HandLeft:
+            return "left";
+        default:
+            return "idle";
+    }
+}
+
+inline const char* handZoneName(HandZone z) {
+    switch (z) {
+        case HandZone::Outside:
+            return "outside";
+        case HandZone::Inside:
+            return "inside";
+        default:
+            return "unknown";
+    }
+}
+
+struct FrameMeta {
+    int64_t frame_id = 0;
+    int64_t timestamp_ms = 0;
+    int width = 0;
+    int height = 0;
+};
+
+enum class GestureType {
+    None = 0,
+    PutIn,
+    TakeOut,
+    PassThrough,
+    Organize
+};
+
+struct GestureResult {
+    GestureType type = GestureType::None;
+    float confidence = 0.f;
+    int track_id = -1;
+};
+
+enum class FridgeEventType {
+    None = 0,
+    HandInterference,
+    PutInCandidate,
+    TakeOutCandidate,
+    OrganizeCandidate
+};
+
+struct FridgeEvent {
+    FridgeEventType type = FridgeEventType::None;
+    GestureType gesture = GestureType::None;
+    float confidence = 0.f;
+    int track_id = -1;
+    int64_t timestamp_ms = 0;
+    HandDetection hand;
+};
+
+inline const char* gestureTypeName(GestureType t) {
+    switch (t) {
+        case GestureType::PutIn: return "put_in";
+        case GestureType::TakeOut: return "take_out";
+        case GestureType::PassThrough: return "pass_through";
+        case GestureType::Organize: return "organize";
+        default: return "none";
+    }
+}
+
+inline const char* fridgeEventTypeName(FridgeEventType t) {
+    switch (t) {
+        case FridgeEventType::HandInterference: return "hand_interference";
+        case FridgeEventType::PutInCandidate: return "put_in_candidate";
+        case FridgeEventType::TakeOutCandidate: return "take_out_candidate";
+        case FridgeEventType::OrganizeCandidate: return "organize_candidate";
+        default: return "none";
+    }
+}
+
+}  // namespace fridge

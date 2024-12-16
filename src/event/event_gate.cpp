@@ -1,0 +1,67 @@
+#include "fridge/event/event_gate.hpp"
+
+namespace fridge {
+
+EventGate::EventGate(const AppConfig& cfg) : cfg_(cfg) {}
+
+FridgeEvent EventGate::mapGesture(const GestureResult& g, int64_t ts) const {
+    FridgeEvent e;
+    e.timestamp_ms = ts;
+    e.gesture = g.type;
+    e.confidence = g.confidence;
+    e.track_id = g.track_id;
+
+    switch (g.type) {
+        case GestureType::PutIn:
+            e.type = FridgeEventType::PutInCandidate;
+            break;
+        case GestureType::TakeOut:
+            e.type = FridgeEventType::TakeOutCandidate;
+            break;
+        case GestureType::Organize:
+            e.type = FridgeEventType::OrganizeCandidate;
+            break;
+        case GestureType::PassThrough:
+            e.type = FridgeEventType::HandInterference;
+            break;
+        default:
+            e.type = FridgeEventType::None;
+            break;
+    }
+    return e;
+}
+
+bool EventGate::accept(const GestureResult& gesture, int64_t timestamp_ms, bool hand_present) {
+    if (waiting_hand_leave_) {
+        if (!hand_present) {
+            waiting_hand_leave_ = false;
+        }
+        return false;
+    }
+
+    if (gesture.type == GestureType::None || gesture.confidence < cfg_.gesture_confidence) {
+        return false;
+    }
+
+    if (timestamp_ms - last_event_ms_ < cfg_.event_cooldown_ms) {
+        return false;
+    }
+
+    pending_ = mapGesture(gesture, timestamp_ms);
+    last_event_ms_ = timestamp_ms;
+
+    if (cfg_.require_hand_leave &&
+        (gesture.type == GestureType::PutIn || gesture.type == GestureType::TakeOut)) {
+        waiting_hand_leave_ = true;
+    }
+
+    return true;
+}
+
+FridgeEvent EventGate::consumePending() {
+    FridgeEvent e = pending_;
+    pending_.type = FridgeEventType::None;
+    return e;
+}
+
+}  // namespace fridge
