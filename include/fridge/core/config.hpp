@@ -122,7 +122,7 @@ struct AppConfig {
     int track_stable_max_miss = 2;
     float roi_inside_overlap = 0.30f;
     float roi_outside_overlap = 0.05f;
-    int fsm_enter_inside_frames = 3;
+    int fsm_enter_inside_frames = 5;
     int fsm_exit_outside_frames = 5;
     int fsm_dwell_inside_frames = 8;
     float gesture_confidence = 0.55f;
@@ -150,11 +150,11 @@ struct AppConfig {
     int session_item_confirm_ms = 500;
     int session_item_scan_delay_ms = 400;
     bool item_detector_enabled = true;
-    std::string item_model_path = "models/fruit_rk3566_fp16.rknn";
+    std::string item_model_path = "models/best_wuping_rk3566.rknn";
     float item_conf_threshold = 0.35f;
     float item_nms_threshold = 0.45f;
     /** YOLO data.yaml (names: [...]) or one-class-name-per-line text file. */
-    std::string item_class_names_path = "config/data.yaml";
+    std::string item_class_names_path = "config/wuping_data.yaml";
     int item_max_detections = 24;
     std::string item_rknn_output_layout = "ch-major";
     std::string item_rknn_bbox_format = "cxcywh";
@@ -203,11 +203,16 @@ struct AppConfig {
     bool item_hand_diff_use_iou = false;
     /** Multi-frame item-on-hand at hand enter / leave (lifecycle). */
     bool hand_held_infer_enabled = true;
-    int hand_held_sample_frames = 5;
-    int hand_held_vote_min = 1;
+    int hand_held_sample_frames = 6;
+    int hand_held_vote_min = 3;
     float hand_held_min_item_score = 0.35f;
     float hand_held_box_expand = 0.30f;
     float hand_held_min_iou = 0.08f;
+    float hand_held_score_threshold = 0.42f;
+    int hand_held_leave_tail_ms = 1200;
+    int object_track_min_hits = 3;
+    int object_track_max_missed = 15;
+    float object_track_iou_match = 0.35f;
     /** RKNN infer every N frames while door is closed (legacy scan). */
     int item_infer_stride = 4;
     /** JSONL item_snapshot log interval while door closed (ms). */

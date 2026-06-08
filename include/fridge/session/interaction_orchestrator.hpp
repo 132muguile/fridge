@@ -5,6 +5,7 @@
 #include "fridge/inventory/inventory_store.hpp"
 #include "fridge/session/hand_held_sampler.hpp"
 #include "fridge/session/interaction_types.hpp"
+#include "fridge/session/object_interaction_tracker.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -28,6 +29,8 @@ public:
     void onGestureCandidate(const FridgeEvent& candidate);
     void onHandEnter(int64_t timestamp_ms, const Rect2f& hand_box);
     void onHandLeave(int64_t timestamp_ms, const Rect2f& hand_box);
+    void onHandHeldFrame(int64_t timestamp_ms, const Rect2f& hand_box,
+                         const std::vector<ItemDetection>& items, int frame_w, int frame_h);
 
     void requestBeforeSnapshot();
     void requestAfterSnapshot(const char* tag);
@@ -76,6 +79,7 @@ private:
     std::optional<CandidateInfo> pending_candidate_;
 
     HandHeldSampler hand_held_;
+    ObjectInteractionTracker object_tracker_;
 
     int64_t after_due_ms_ = 0;
     bool after_scheduled_ = false;

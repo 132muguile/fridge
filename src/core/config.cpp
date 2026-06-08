@@ -266,6 +266,11 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "hand_held_min_item_score") out.hand_held_min_item_score = std::stof(val);
             else if (key == "hand_held_box_expand") out.hand_held_box_expand = std::stof(val);
             else if (key == "hand_held_min_iou") out.hand_held_min_iou = std::stof(val);
+            else if (key == "hand_held_score_threshold") out.hand_held_score_threshold = std::stof(val);
+            else if (key == "hand_held_leave_tail_ms") out.hand_held_leave_tail_ms = std::stoi(val);
+            else if (key == "object_track_min_hits") out.object_track_min_hits = std::stoi(val);
+            else if (key == "object_track_max_missed") out.object_track_max_missed = std::stoi(val);
+            else if (key == "object_track_iou_match") out.object_track_iou_match = std::stof(val);
             else if (key == "item_infer_stride") out.item_infer_stride = std::stoi(val);
             else if (key == "item_log_interval_ms") out.item_log_interval_ms = std::stoi(val);
             else if (key == "draw_item_boxes") parseBool(val, out.draw_item_boxes);

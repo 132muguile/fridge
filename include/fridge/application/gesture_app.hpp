@@ -107,6 +107,7 @@ private:
     void pushHttpEvent(const FridgeEvent& e);
     void updateHttpStatus(const TrackInteractionUpdate* fsm_out);
     void finalizeStreamFrame(cv::Mat& vis_frame);
+    void feedHandHeldSession(const FrameMeta& meta, const HandTrack* primary);
     std::vector<HandDetection> last_raw_decode_;
     std::vector<HandDetection> debug_raw_high_;
     std::vector<HandDetection> debug_roi_high_;

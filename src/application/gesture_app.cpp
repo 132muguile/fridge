@@ -326,7 +326,7 @@ bool GestureApp::init() {
     }
     if (cfg_.item_detector_enabled) {
         if (!async_item_detector_.start(cfg_)) {
-            std::cerr << "[GestureApp] async item detector init failed — fruit RKNN unavailable\n";
+            std::cerr << "[GestureApp] async item detector init failed — item RKNN unavailable\n";
         }
     }
     if (!cfg_.inventory_json_path.empty()) {
@@ -761,6 +761,17 @@ void GestureApp::updateHttpStatus(const TrackInteractionUpdate* fsm_out) {
     http_stream_.setWebStatus(st);
 }
 
+void GestureApp::feedHandHeldSession(const FrameMeta& meta, const HandTrack* primary) {
+    if (!cfg_.hand_held_infer_enabled || !cfg_.item_detector_enabled) {
+        return;
+    }
+    if (!session_.handItemInferActive(meta.timestamp_ms)) {
+        return;
+    }
+    interaction_.onHandHeldFrame(meta.timestamp_ms, handBoxFromTrack(primary),
+                                 last_item_detections_, meta.width, meta.height);
+}
+
 void GestureApp::finalizeStreamFrame(cv::Mat& vis_frame) {
     if (door_sensor_.active()) {
         const std::string door_txt =
@@ -788,11 +799,6 @@ void GestureApp::emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t tim
     if (fsm_out.lifecycle == InteractionLifecycle::HandEnter) {
         session_.onHandEnter(timestamp_ms);
         interaction_.onHandEnter(timestamp_ms, hand_box);
-        if (cfg_.hand_held_infer_enabled && cfg_.item_detector_enabled &&
-            async_item_detector_.isReady() && !frame.empty()) {
-            submitItemSnapshot(async_item_detector_, frame, "enter_handheld",
-                               session_.sessionId());
-        }
         if (events_only) {
             std::cout << "[event] hand_enter id=" << fsm_out.active_track_id << "\n";
         }
@@ -812,11 +818,6 @@ void GestureApp::emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t tim
     if (fsm_out.lifecycle == InteractionLifecycle::HandLeave) {
         session_.onHandLeave(timestamp_ms);
         interaction_.onHandLeave(timestamp_ms, hand_box);
-        if (cfg_.hand_held_infer_enabled && cfg_.item_detector_enabled &&
-            async_item_detector_.isReady() && !frame.empty()) {
-            submitItemSnapshot(async_item_detector_, frame, "leave_handheld",
-                               session_.sessionId());
-        }
         if (events_only) {
             std::cout << "[event] hand_leave id=" << fsm_out.active_track_id
                       << " dwell=" << fsm_out.inside_dwell_frames << "\n";
@@ -1314,6 +1315,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     const HandTrack* primary = pickPrimaryTrack(draw_list, meta.width, meta.height, cfg_);
     drawHandVisualization(vis_frame, draw_list, primary, new_rknn);
     const TrackInteractionUpdate fsm_out = processInteractionFsm(vis_frame, meta);
+    feedHandHeldSession(meta, primary);
     updateHandStreamHud(vis_frame, fsm_out, primary);
 
     finalizeStreamFrame(vis_frame);

@@ -1,0 +1,14 @@
+# Legacy labels for fruit_rk3566_fp16.rknn (34 classes, output [1,38,8400])
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 34
+names: ['apple', 'banana', 'beef', 'beet', 'cabbage', 'cans', 'cauliflower', 'chicken', 'coke', 'cucumber', 'garlic', 'grape', 'kiwi', 'lemon', 'lettuce', 'mango', 'onion', 'orange', 'pear', 'pepper', 'pineapple', 'pod', 'pomegranate', 'pork', 'potato', 'radish', 'soybean', 'spinach', 'sweet_pepper', 'sweet_potato', 'tea', 'tomato', 'water', 'watermelon']
+
+roboflow:
+  workspace: chengpeis-workspace-ick6q
+  project: fridge_master_1
+  version: 3
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/chengpeis-workspace-ick6q/fridge_master_1/dataset/3

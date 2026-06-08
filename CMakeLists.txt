@@ -103,13 +103,14 @@ target_link_libraries(fridge_inventory PUBLIC fridge_core)
 add_library(fridge_session
     src/session/hand_held_infer.cpp
     src/session/hand_held_sampler.cpp
+    src/session/object_interaction_tracker.cpp
     src/session/session_controller.cpp
     src/session/event_fusion.cpp
     src/session/interaction_orchestrator.cpp
     src/session/item_scan_scheduler.cpp
 )
 target_include_directories(fridge_session PUBLIC ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(fridge_session PUBLIC fridge_core fridge_inventory)
+target_link_libraries(fridge_session PUBLIC fridge_core fridge_inventory fridge_gesture_logic)
 
 add_library(fridge_event
     src/event/event_gate.cpp

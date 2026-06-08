@@ -1,6 +1,7 @@
 #include "fridge/event/event_log.hpp"
 
 #include "fridge/session/interaction_types.hpp"
+#include "fridge/session/object_interaction_tracker.hpp"
 
 #include <fstream>
 #include <sstream>
@@ -94,7 +95,16 @@ std::string interactionRecordToJsonl(const InteractionRecord& r) {
            << ",\"holding_on_enter\":" << (h.holding_on_enter ? "true" : "false")
            << ",\"holding_on_leave\":" << (h.holding_on_leave ? "true" : "false")
            << ",\"class_on_enter\":\"" << h.class_on_enter << "\""
-           << ",\"class_on_leave\":\"" << h.class_on_leave << "\"}";
+           << ",\"class_on_leave\":\"" << h.class_on_leave << "\""
+           << ",\"enter_samples\":" << h.enter_sample_count
+           << ",\"leave_samples\":" << h.leave_sample_count << "}";
+    }
+    if (r.object_trajectory) {
+        const auto& t = *r.object_trajectory;
+        os << ",\"object_trajectory\":{\"valid\":" << (t.valid ? "true" : "false")
+           << ",\"action\":\"" << objectTrajectoryActionName(t.action) << "\""
+           << ",\"class\":\"" << t.class_name << "\""
+           << ",\"confidence\":" << t.confidence << ",\"hits\":" << t.hit_count << "}";
     }
     if (r.confirmed) {
         os << ",\"confirmed_event\":{\"type\":\"" << fridgeEventTypeName(r.confirmed->type)

@@ -18,6 +18,7 @@ public:
     bool init() override;
     bool run(const cv::Mat& bgr, InferOutput& output) override;
     InputShape inputShape() const override;
+    int yoloNumClasses() const override;
 
 private:
     void maybeSaveInputDebug(const cv::Mat& nhwc_rgb, int infer_index);

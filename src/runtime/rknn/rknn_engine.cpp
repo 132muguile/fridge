@@ -28,6 +28,10 @@ bool RknnEngine::init() { return model_->initContext(); }
 
 InputShape RknnEngine::inputShape() const { return model_->inputShape(); }
 
+int RknnEngine::yoloNumClasses() const {
+    return model_ ? model_->yoloOutputDesc().num_classes : 0;
+}
+
 void RknnEngine::maybeSaveInputDebug(const cv::Mat& nhwc_rgb, int infer_index) {
     const std::string& path = cfg_.rknn_input_debug_path;
     if (path.empty()) {

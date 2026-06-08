@@ -10,6 +10,7 @@ struct HandHeldFrameSample {
     bool holding = false;
     std::string dominant_class;
     float best_score = 0.f;
+    float held_score = 0.f;
 };
 
 /** Aggregated enter-window vs leave-window hand-held state. */
@@ -22,6 +23,8 @@ struct HandHeldEvidence {
     std::string class_on_leave;
     float confidence_enter = 0.f;
     float confidence_leave = 0.f;
+    int enter_sample_count = 0;
+    int leave_sample_count = 0;
 };
 
 enum class HandHeldInferredAction {

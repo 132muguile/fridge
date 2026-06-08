@@ -1,0 +1,5 @@
+# Labels for models/best_wuping_rk3566.rknn
+# RKNN output shape [1, 9, 8400] => 5 classes (4 box + 5 cls channels)
+# names 顺序必须与训练 data.yaml 完全一致
+nc: 5
+names: ['fruit', 'vegetable', 'drink', 'packaged_food', 'meat']

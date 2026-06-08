@@ -16,7 +16,8 @@
 
 主程序: build/fridge_gesture
 主配置: config/default.json
-标签文件: config/data.yaml（34 类物品名称）
+标签文件: config/wuping_data.yaml（5 类，对应 best_wuping_rk3566.rknn）
+旧 34 类: config/data_fruit34.yaml（仅 fruit_rk3566_fp16.rknn）
 
 
 二、硬件环境
@@ -70,14 +71,14 @@
      输出: [1, 5, 3549]（单类 hand）
      解码: ch-major, cxcywh
 
-  2. 物品/水果检测（关门时使用）
-     文件: models/fruit_rk3566_fp16.rknn
+  2. 物品检测（关门时使用）
+     文件: models/best_wuping_rk3566.rknn
      输入: 640×640，letterbox + RGB
-     输出: [1, 38, 8400]（34 类）
+     输出: [1, 9, 8400]（5 类）
      解码: ch-major, cxcywh
-     类别: 见 config/data.yaml（apple, banana, tomato 等 34 类）
+     类别: 见 config/wuping_data.yaml（fruit, vegetable, drink, packaged_food, meat）
 
-  注意: models/best_rk3576_fruit.rknn 等为 RK3576 专用错误导出，RK3566 请用 fruit_rk3566_fp16.rknn。
+  注意: models/best_rk3576_fruit.rknn 等为 RK3576 专用错误导出，RK3566 物品模型请用 best_wuping_rk3566.rknn。
 
 
 五、配置文件说明（config/default.json）
@@ -95,8 +96,8 @@
   detect_max_width       640
 
 【物品 RKNN】
-  item_model_path        models/fruit_rk3566_fp16.rknn
-  item_class_names_path  config/data.yaml
+  item_model_path        models/best_wuping_rk3566.rknn
+  item_class_names_path  config/wuping_data.yaml
   item_conf_threshold    0.45
   item_nms_threshold     0.50
   item_infer_stride      2（每 2 帧提交一次异步推理）
@@ -186,7 +187,7 @@
 八、架构要点（为何手快、物品相对慢）
 --------------------------------------------------------------------------------
   - 手部: AsyncHandDetector，后台线程 RKNN，416×416，ROI 裁剪
-  - 物品: AsyncItemDetector，后台线程 RKNN，640×640，34 类，算量更大
+  - 物品: AsyncItemDetector，后台线程 RKNN，640×640，5 类，算量更小
   - 两路 RKNN 共用 NPU，通过互斥锁串行执行，不能真正并行
   - item_infer_stride 控制物品推理提交频率（默认 2）
 
@@ -204,18 +205,16 @@
 
 【启动自检日志】
   [HandDetector] ready 416x416 ...
-  [ItemDetector] ready model=models/fruit_rk3566_fp16.rknn input=640x640 ...
+  [ItemDetector] ready model=models/best_wuping_rk3566.rknn input=640x640 ...
   [AsyncHandDetector] worker started
   [AsyncItemDetector] worker started
 
 
-十、34 类物品标签（config/data.yaml）
+十、5 类物品标签（config/wuping_data.yaml）
 --------------------------------------------------------------------------------
-  apple, banana, beef, beet, cabbage, cans, cauliflower, chicken, coke,
-  cucumber, garlic, grape, kiwi, lemon, lettuce, mango, onion, orange,
-  pear, pepper, pineapple, pod, pomegranate, pork, potato, radish,
-  soybean, spinach, sweet_pepper, sweet_potato, tea, tomato, water,
-  watermelon
+  fruit, vegetable, drink, packaged_food, meat（顺序与训练 data.yaml 一致）
+
+  旧 34 类（fruit_rk3566_fp16.rknn）: config/data_fruit34.yaml
 
 
 十一、常见问题
@@ -224,10 +223,10 @@ Q: 侧栏显示「识别暂停」但门已关？
 A: 旧版本逻辑问题；关门时应显示「物品识别中」。请重新编译最新代码。
 
 Q: 满屏 apple 1.00 假框？
-A: 使用了错误的模型或 box-major 误解码；请用 fruit_rk3566_fp16.rknn。
+A: 使用了错误的模型或 box-major 误解码；请用 best_wuping_rk3566.rknn。
 
 Q: 物品识别 0 个？
-A: 检查模型是否为 fruit_rk3566_fp16.rknn；用真实水果在 ROI 内测试；
+A: 检查模型是否为 best_wuping_rk3566.rknn；用真实物品在 ROI 内测试；
    可适当降低 item_conf_threshold（如 0.30）。
 
 Q: GPIO permission denied？

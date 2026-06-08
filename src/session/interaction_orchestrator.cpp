@@ -9,7 +9,7 @@
 namespace fridge {
 
 InteractionOrchestrator::InteractionOrchestrator(const AppConfig& cfg, InventoryStore& inventory)
-    : cfg_(cfg), inventory_(inventory), hand_held_(cfg) {}
+    : cfg_(cfg), inventory_(inventory), hand_held_(cfg), object_tracker_(cfg) {}
 
 void InteractionOrchestrator::resetSession() {
     pending_snapshot_tag_ = SnapshotTag::None;
@@ -24,6 +24,7 @@ void InteractionOrchestrator::resetSession() {
     pending_fuse_ = false;
     pending_fuse_ts_ = 0;
     hand_held_.reset();
+    object_tracker_.reset();
 }
 
 void InteractionOrchestrator::onSessionStart(int session_id, int64_t timestamp_ms) {
@@ -52,16 +53,30 @@ void InteractionOrchestrator::onGestureCandidate(const FridgeEvent& candidate) {
 void InteractionOrchestrator::onHandEnter(int64_t timestamp_ms, const Rect2f& hand_box) {
     (void)timestamp_ms;
     hand_held_.onHandEnter(hand_box);
+    object_tracker_.reset();
     if (cfg_.item_infer_during_hand_session || !cfg_.item_timed_scan_enabled) {
         requestBeforeSnapshot();
     }
 }
 
 void InteractionOrchestrator::onHandLeave(int64_t timestamp_ms, const Rect2f& hand_box) {
+    (void)timestamp_ms;
     hand_held_.onHandLeave(hand_box);
     const int delay = std::max(kMinSnapshotDelayMs, cfg_.session_item_after_delay_ms);
     after_due_ms_ = timestamp_ms + delay;
     after_scheduled_ = true;
+}
+
+void InteractionOrchestrator::onHandHeldFrame(int64_t timestamp_ms, const Rect2f& hand_box,
+                                              const std::vector<ItemDetection>& items, int frame_w,
+                                              int frame_h) {
+    if (!cfg_.hand_held_infer_enabled) {
+        return;
+    }
+    hand_held_.pushFrame(hand_box, items);
+    hand_held_.tick(timestamp_ms);
+    object_tracker_.update(items, hand_box, frame_w, frame_h);
+    tryFuseIfReady();
 }
 
 void InteractionOrchestrator::requestBeforeSnapshot() {
@@ -77,6 +92,9 @@ void InteractionOrchestrator::requestAfterSnapshot(const char* tag) {
 }
 
 void InteractionOrchestrator::tick(int64_t timestamp_ms) {
+    hand_held_.tick(timestamp_ms);
+    tryFuseIfReady();
+
     if (after_scheduled_ && timestamp_ms >= after_due_ms_ &&
         pending_snapshot_tag_ == SnapshotTag::None) {
         after_scheduled_ = false;
@@ -120,17 +138,6 @@ void InteractionOrchestrator::onSnapshotReady(const char* tag, int session_id,
     display_items_ = items;
 
     const std::string tag_s(tag ? tag : "");
-    if (tag_s == "enter_handheld") {
-        hand_held_.onEnterHandheldSnapshot(items);
-        tryFuseIfReady();
-        return;
-    }
-    if (tag_s == "leave_handheld") {
-        hand_held_.onLeaveHandheldSnapshot(items);
-        tryFuseIfReady();
-        return;
-    }
-
     if (tag_s == "before") {
         before_items_ = std::move(items);
         std::cout << "[interaction] before_items n=" << before_items_.size()
@@ -188,6 +195,8 @@ void InteractionOrchestrator::tryFuseAfterCandidate(int64_t timestamp_ms) {
         record.hand_held = hand_held_.evidence();
         fin.hand_held = record.hand_held;
     }
+    record.object_trajectory = object_tracker_.summarize();
+    fin.object_trajectory = record.object_trajectory;
     record.confirmed = fuseInteraction(fin);
 
     if (record.confirmed) {
@@ -207,6 +216,7 @@ void InteractionOrchestrator::tryFuseAfterCandidate(int64_t timestamp_ms) {
     after_items_.clear();
     pending_candidate_.reset();
     hand_held_.reset();
+    object_tracker_.reset();
 }
 
 void InteractionOrchestrator::emitRecord(InteractionRecord record) {

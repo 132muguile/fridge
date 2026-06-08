@@ -3,6 +3,7 @@
 #include "fridge/core/types.hpp"
 #include "fridge/inventory/item_diff.hpp"
 #include "fridge/session/hand_held_types.hpp"
+#include "fridge/session/object_interaction_tracker.hpp"
 #include "fridge/session/session_types.hpp"
 
 #include <cstdint>
@@ -34,6 +35,7 @@ struct InteractionRecord {
     std::vector<ItemDetection> after_items;
     std::vector<ItemCountDelta> item_delta;
     std::optional<HandHeldEvidence> hand_held;
+    std::optional<ObjectTrajectoryEvidence> object_trajectory;
     std::optional<ConfirmedInfo> confirmed;
     std::vector<ItemCountDelta> inventory_delta;
 };

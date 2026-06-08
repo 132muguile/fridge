@@ -5,11 +5,19 @@
 #include "fridge/session/hand_held_types.hpp"
 #include "fridge/session/session_types.hpp"
 
+#include <cstdint>
 #include <vector>
 
 namespace fridge {
 
-/** Hand-held evidence from enter/leave snapshots + cached hand boxes at those moments. */
+enum class HandHeldSamplingPhase {
+    Idle = 0,
+    Enter,
+    Leave,
+    Complete
+};
+
+/** Multi-frame hand-held evidence: enter/leave windows with temporal voting. */
 class HandHeldSampler {
 public:
     explicit HandHeldSampler(const AppConfig& cfg);
@@ -17,23 +25,27 @@ public:
     void reset();
     void onHandEnter(const Rect2f& hand_box);
     void onHandLeave(const Rect2f& hand_box);
-
-    void onEnterHandheldSnapshot(const std::vector<ItemDetection>& items);
-    void onLeaveHandheldSnapshot(const std::vector<ItemDetection>& items);
+    void pushFrame(const Rect2f& hand_box, const std::vector<ItemDetection>& items);
+    void tick(int64_t timestamp_ms);
 
     bool ready() const;
     HandHeldEvidence evidence() const { return evidence_; }
+    HandHeldSamplingPhase phase() const { return phase_; }
 
 private:
+    void pushEnterSample(const Rect2f& hand_box, const std::vector<ItemDetection>& items);
+    void pushLeaveSample(const Rect2f& hand_box, const std::vector<ItemDetection>& items);
+    void finalizeEnterIfNeeded();
+    void tryCompleteLeave(int64_t timestamp_ms);
     void rebuildEvidence();
 
     AppConfig cfg_;
+    HandHeldSamplingPhase phase_ = HandHeldSamplingPhase::Idle;
     Rect2f enter_hand_box_{};
     Rect2f leave_hand_box_{};
     bool has_enter_box_ = false;
     bool has_leave_box_ = false;
-    bool enter_snapshot_done_ = false;
-    bool leave_snapshot_done_ = false;
+    int64_t leave_started_ms_ = 0;
     std::vector<HandHeldFrameSample> enter_samples_;
     std::vector<HandHeldFrameSample> leave_samples_;
     HandHeldEvidence evidence_;

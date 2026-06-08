@@ -126,11 +126,18 @@ bool ItemDetector::init(const AppConfig& cfg) {
         resolveRknnBoxMajorLayout(cfg.item_rknn_output_layout, false, box_major, "ItemDetector",
                                   RknnModelLayoutFallback::FromTensor);
         std::cout << "[ItemDetector] ready model=" << cfg.item_model_path << " input="
-                  << shape.width << "x" << shape.height << " conf>=" << cfg.item_conf_threshold
+                  << shape.width << "x" << shape.height << " classes="
+                  << engine_->yoloNumClasses() << " conf>=" << cfg.item_conf_threshold
                   << " nms=" << cfg.item_nms_threshold
                   << " letterbox=" << (cfg.rknn_letterbox ? "on" : "stretch")
                   << " rgb=" << (cfg.rknn_input_rgb ? "on" : "bgr")
                   << " decode_layout=" << (box_major ? "box-major" : "ch-major") << "\n";
+        const int model_nc = engine_->yoloNumClasses();
+        if (model_nc > 0 && static_cast<int>(class_names_.size()) != model_nc) {
+            std::cerr << "[ItemDetector] WARNING: label file has " << class_names_.size()
+                      << " names but model has " << model_nc
+                      << " classes — fix item_class_names_path (e.g. config/wuping_data.yaml)\n";
+        }
     } else {
         std::cerr << "[ItemDetector] init failed for " << cfg.item_model_path << "\n";
     }
