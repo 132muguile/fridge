@@ -16,11 +16,14 @@
 #include "fridge/perception/iframe_source.hpp"
 #include "fridge/perception/door_sensor.hpp"
 #include "fridge/inventory/inventory_store.hpp"
+#include "fridge/inventory/review_queue.hpp"
+#include "fridge/application/session_replay.hpp"
 #include "fridge/session/interaction_orchestrator.hpp"
 #include "fridge/session/item_scan_scheduler.hpp"
 #include "fridge/session/session_controller.hpp"
 #include "fridge/vision/async_item_detector.hpp"
-#include "fridge/event/event_log.hpp"
+#include "fridge/gesture/roi_geometry.hpp"
+#include "fridge/session/session_event_fusion.hpp"
 #include "fridge/vision/async_hand_detector.hpp"
 #include "fridge/vision/detect_frame_prep.hpp"
 #include "fridge/vision/hand_box_filter.hpp"
@@ -52,7 +55,10 @@ private:
     DoorSensor door_sensor_;
     SessionController session_;
     InventoryStore inventory_;
+    ReviewQueue review_queue_;
+    SessionReplayWriter session_replay_;
     InteractionOrchestrator interaction_;
+    SessionEventFusion session_fusion_;
     ItemScanScheduler item_scan_scheduler_;
     AsyncItemDetector async_item_detector_;
     ItemTrackStabilizer item_stabilizer_;
@@ -64,6 +70,7 @@ private:
     void submitHandDetectFrame(const cv::Mat& frame);
     void applyQualityPreset(const std::string& preset_id);
     void pollHttpCommands();
+    bool applyReviewAction(int entry_id, const std::string& action);
 
     RoiMotionState motion_state_;
 
@@ -109,7 +116,8 @@ private:
     TrackInteractionUpdate processInteractionFsm(cv::Mat& vis_frame, const FrameMeta& meta);
     void updateHandStreamHud(cv::Mat& vis_frame, const TrackInteractionUpdate& fsm_out,
                              const HandTrack* primary);
-    void onInteractionRecord(const InteractionRecord& record);
+    void onInteractionRecord(InteractionRecord record);
+    void applyInventoryClosure(InteractionRecord& record);
     void drawItemDetections(cv::Mat& vis_frame) const;
     void pushHttpEvent(const FridgeEvent& e);
     void updateHttpStatus(const TrackInteractionUpdate* fsm_out,
@@ -135,6 +143,7 @@ private:
     SessionGate last_session_gate_{};
     int64_t last_frame_ts_ms_ = 0;
     std::vector<ItemDetection> last_item_detections_;
+    cv::Mat last_bgr_frame_;
     bool shouldLogPost(int raw_high, int after_roi, int after_sanity) const;
 };
 

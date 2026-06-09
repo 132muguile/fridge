@@ -1,5 +1,7 @@
 #include "fridge/application/gesture_app.hpp"
 
+#include "fridge/inventory/inventory_review.hpp"
+#include "fridge/inventory/manual_review.hpp"
 #include "fridge/event/event_log.hpp"
 #include "fridge/perception/door_sensor.hpp"
 #include "fridge/session/session_types.hpp"
@@ -26,7 +28,7 @@ namespace fridge {
 namespace {
 
 // Bump when changing logging; must appear in startup line to verify the running binary.
-constexpr const char* kGestureBuildTag = "fridge-gesture-closed-monitor-v3";
+constexpr const char* kGestureBuildTag = "fridge-gesture-inventory-closure-v1";
 
 const cv::Scalar kGreen(0, 255, 0);
 const cv::Scalar kCyan(255, 255, 0);
@@ -305,7 +307,10 @@ GestureApp::GestureApp(AppConfig cfg)
       door_sensor_(cfg_),
       session_(cfg_),
       inventory_(cfg_),
+      review_queue_(cfg_.review_queue_path),
+      session_replay_(cfg_.session_replay_dir),
       interaction_(cfg_, inventory_),
+      session_fusion_(cfg_),
       item_scan_scheduler_(cfg_) {
     if (!cfg_.detect_quality_preset.empty()) {
         applyDetectQualityPreset(cfg_, cfg_.detect_quality_preset);
@@ -336,6 +341,12 @@ bool GestureApp::init() {
                   << "\n";
     }
 
+    if (cfg_.item_detector_enabled) {
+        if (!async_item_detector_.start(cfg_)) {
+            std::cerr << "[GestureApp] async item detector init failed — item RKNN unavailable\n";
+        }
+    }
+
     if (cfg_.stream_enabled) {
         if (cfg_.stream_mode == "http_mjpeg") {
             use_http_stream_ =
@@ -356,20 +367,25 @@ bool GestureApp::init() {
             return false;
         }
     }
-    if (cfg_.item_detector_enabled) {
-        if (!async_item_detector_.start(cfg_)) {
-            std::cerr << "[GestureApp] async item detector init failed — item RKNN unavailable\n";
-        }
-    }
     if (!cfg_.inventory_json_path.empty()) {
         inventory_.load(cfg_.inventory_json_path);
     }
-    interaction_.setInteractionCallback(
-        [this](const InteractionRecord& r) { onInteractionRecord(r); });
+    review_queue_.setPath(cfg_.review_queue_path);
+    session_replay_.setBaseDir(cfg_.session_replay_dir);
+    interaction_.setInteractionCallback([this](const InteractionRecord& r) {
+        InteractionRecord copy = r;
+        onInteractionRecord(std::move(copy));
+    });
+    std::cout << "[GestureApp] inventory_file=" << cfg_.inventory_json_path
+              << " review_queue=" << cfg_.review_queue_path
+              << " session_replay=" << cfg_.session_replay_dir << "\n";
+    std::cout << "[GestureApp] session_event_fusion=on (before@open after@close)\n";
     std::cout << "[GestureApp] item_timed_scan="
               << (cfg_.item_timed_scan_enabled ? "on" : "off")
               << " close=" << cfg_.item_closed_scan_duration_ms
-              << "ms open=" << cfg_.item_open_scan_duration_ms << "ms\n";
+              << "ms open=" << cfg_.item_open_scan_duration_ms << "ms"
+              << " continuous=" << (cfg_.item_continuous_scan_enabled ? "on" : "off")
+              << "\n";
     std::cout << "[GestureApp] inventory: reconcile_closed="
               << (cfg_.inventory_reconcile_on_closed_scan ? "on" : "off")
               << " door_diff=" << (cfg_.inventory_door_diff_update ? "on" : "off")
@@ -419,6 +435,66 @@ void GestureApp::pollHttpCommands() {
     if (auto preset = http_stream_.consumePendingQualityPreset()) {
         applyQualityPreset(*preset);
     }
+    if (auto review = http_stream_.consumePendingReviewAction()) {
+        applyReviewAction(review->entry_id, review->action);
+    }
+}
+
+bool GestureApp::applyReviewAction(int entry_id, const std::string& action) {
+    if (entry_id < 0 || action.empty()) {
+        return false;
+    }
+    auto entry = review_queue_.entryAt(entry_id);
+    if (!entry) {
+        std::cerr << "[review] missing queue entry id=" << entry_id << "\n";
+        return false;
+    }
+
+    if (action == "reject") {
+        review_queue_.removeAt(entry_id);
+        inventory_.dropPendingReview(entry->session_id, entry->timestamp_ms);
+        const std::string line = manualReviewJsonl("manual_rejected", *entry, nullptr);
+        std::cout << "[review] rejected id=" << entry_id << " session=" << entry->session_id
+                  << "\n";
+        if (!cfg_.event_jsonl_path.empty()) {
+            appendJsonlLine(cfg_.event_jsonl_path, line);
+        }
+        if (use_http_stream_) {
+            http_stream_.pushEventJson(line);
+        }
+        return true;
+    }
+
+    ConfirmedInfo confirmed;
+    if (!resolveManualConfirmed(*entry, action, confirmed)) {
+        std::cerr << "[review] cannot resolve action=" << action << " id=" << entry_id << "\n";
+        return false;
+    }
+
+    std::vector<ItemCountDelta> delta;
+    if (!inventory_.tryApplyConfirmed(confirmed, entry->timestamp_ms, entry->session_id, delta)) {
+        std::cerr << "[review] inventory rejected " << fridgeEventTypeName(confirmed.type) << ":"
+                  << confirmed.class_name << "\n";
+        return false;
+    }
+
+    review_queue_.removeAt(entry_id);
+    inventory_.dropPendingReview(entry->session_id, entry->timestamp_ms);
+
+    const char* log_action =
+        (action == "confirm") ? "manual_confirmed" : "manual_corrected";
+    const std::string line = manualReviewJsonl(log_action, *entry, &confirmed);
+    last_event_text_ = std::string(log_action) + ":" + confirmed.class_name;
+    std::cout << "[review] " << log_action << " id=" << entry_id << " "
+              << fridgeEventTypeName(confirmed.type) << ":" << confirmed.class_name << " qty="
+              << confirmed.quantity << "\n";
+    if (!cfg_.event_jsonl_path.empty()) {
+        appendJsonlLine(cfg_.event_jsonl_path, line);
+    }
+    if (use_http_stream_) {
+        http_stream_.pushEventJson(line);
+    }
+    return true;
 }
 
 void GestureApp::pushStream(const cv::Mat& frame) {
@@ -533,6 +609,12 @@ void GestureApp::emitFridgeEvent(FridgeEventType type, int64_t timestamp_ms,
         item_scan_scheduler_.onDoorOpen(timestamp_ms);
     }
     if (type == FridgeEventType::SessionStart) {
+        std::vector<ItemDetection> seed_before;
+        if (cfg_.item_timed_scan_enabled) {
+            seed_before = filterItemsInInventoryRoi(item_scan_scheduler_.closedBaseline(),
+                                                    cfg_.capture_width, cfg_.capture_height, cfg_);
+        }
+        session_fusion_.onSessionStart(e.session_id, seed_before);
         interaction_.onSessionStart(e.session_id, timestamp_ms);
     }
     if (type == FridgeEventType::SessionEnd) {
@@ -688,17 +770,63 @@ void GestureApp::runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta,
 }
 
 void GestureApp::finalizeTimedScanWindows(const FrameMeta& meta) {
+    const int frame_w = meta.width > 0 ? meta.width : cfg_.capture_width;
+    const int frame_h = meta.height > 0 ? meta.height : cfg_.capture_height;
+
+    if (item_scan_scheduler_.consumeOpenSnapshotReady()) {
+        const auto open_filtered = filterItemsInInventoryRoi(
+            item_scan_scheduler_.openSnapshot(), frame_w, frame_h, cfg_);
+        session_fusion_.setBeforeItems(open_filtered);
+        if (!last_bgr_frame_.empty()) {
+            session_replay_.saveOpenFrame(session_.sessionId(), last_bgr_frame_);
+        }
+        const std::string open_line = itemSnapshotToJsonl(
+            session_.sessionId(), meta.timestamp_ms, "open_snapshot", open_filtered);
+        std::cout << "[event] open_snapshot count=" << open_filtered.size()
+                  << " session=" << session_.sessionId() << "\n";
+        if (!cfg_.event_jsonl_path.empty()) {
+            appendJsonlLine(cfg_.event_jsonl_path, open_line);
+        }
+        if (use_http_stream_) {
+            http_stream_.pushEventJson(open_line);
+        }
+        interaction_.onDoorOpenProbe(session_.sessionId(), meta.timestamp_ms,
+                                     item_scan_scheduler_.closedBaseline(),
+                                     item_scan_scheduler_.openSnapshot());
+        last_item_detections_ = interaction_.displayItems();
+    }
+
     if (item_scan_scheduler_.consumeClosedBaselineReady()) {
         const auto& base = item_scan_scheduler_.closedBaseline();
-        const std::string line =
-            itemSnapshotToJsonl(session_.sessionId(), meta.timestamp_ms, "closed_baseline", base);
-        std::cout << "[event] closed_baseline count=" << base.size()
+        const auto after_filtered =
+            filterItemsInInventoryRoi(base, frame_w, frame_h, cfg_);
+        const std::string line = itemSnapshotToJsonl(session_.sessionId(), meta.timestamp_ms,
+                                                     "closed_baseline", after_filtered);
+        std::cout << "[event] closed_baseline count=" << after_filtered.size()
                   << " session=" << session_.sessionId() << "\n";
         if (!cfg_.event_jsonl_path.empty()) {
             appendJsonlLine(cfg_.event_jsonl_path, line);
         }
         if (use_http_stream_) {
             http_stream_.pushEventJson(line);
+        }
+
+        session_fusion_.setAfterItems(after_filtered);
+        if (!last_bgr_frame_.empty()) {
+            session_replay_.saveClosedFrame(session_.sessionId(), last_bgr_frame_);
+        }
+        bool fusion_inventory_updated = false;
+        if (auto fused = session_fusion_.fuseAndApply(meta.timestamp_ms)) {
+            InteractionRecord rec = *fused;
+            fusion_inventory_updated =
+                rec.confirmed &&
+                (rec.confirmed->type == FridgeEventType::PutInConfirmed ||
+                 rec.confirmed->type == FridgeEventType::TakeOutConfirmed) &&
+                !rec.inventory_delta.empty();
+            onInteractionRecord(std::move(rec));
+        } else {
+            std::cout << "[session_fusion] fuse skipped after closed_baseline session="
+                      << session_.sessionId() << "\n";
         }
 
         const bool empty_scan = base.empty() || base.size() < 2;
@@ -712,7 +840,7 @@ void GestureApp::finalizeTimedScanWindows(const FrameMeta& meta) {
         const bool low_quality = empty_scan || avg_conf < 0.38f ||
                                  low_conf_cnt >= static_cast<int>(base.size()) / 2;
 
-        if (cfg_.inventory_reconcile_on_closed_scan && !low_quality) {
+        if (cfg_.inventory_reconcile_on_closed_scan && !low_quality && !fusion_inventory_updated) {
             const ClosedBaselineResult closed = inventory_.applyClosedObservation(
                 base, meta.timestamp_ms, session_.handSeenThisSession());
             for (const auto& c : closed.confirmed_from_pending) {
@@ -746,20 +874,52 @@ void GestureApp::finalizeTimedScanWindows(const FrameMeta& meta) {
             inventory_.confirmPendingFromClosedScanOnly(base);
         }
     }
-    if (item_scan_scheduler_.consumeOpenSnapshotReady()) {
-        interaction_.onDoorOpenProbe(session_.sessionId(), meta.timestamp_ms,
-                                     item_scan_scheduler_.closedBaseline(),
-                                     item_scan_scheduler_.openSnapshot());
-        last_item_detections_ = interaction_.displayItems();
+}
+
+void GestureApp::applyInventoryClosure(InteractionRecord& record) {
+    if (!record.confirmed) {
+        return;
+    }
+    const FridgeEventType t = record.confirmed->type;
+    if (t == FridgeEventType::OrganizeConfirmed || t == FridgeEventType::HandInterference) {
+        return;
+    }
+
+    std::string reason;
+    if (shouldQueueForReview(record, cfg_.inventory_low_conf_threshold, reason)) {
+        const std::string line = interactionRecordToJsonl(record);
+        review_queue_.append(line, record.session_id, reason);
+        inventory_.addNeedsReview(record);
+        record.inventory_delta.clear();
+        std::cout << "[inventory_closure] queued review reason=" << reason << "\n";
+        return;
+    }
+
+    if (t == FridgeEventType::PutInConfirmed || t == FridgeEventType::TakeOutConfirmed) {
+        if (!inventory_.tryApplyConfirmed(*record.confirmed, record.timestamp_ms,
+                                          record.session_id, record.inventory_delta)) {
+            const std::string line = interactionRecordToJsonl(record);
+            review_queue_.append(line, record.session_id, "inventory_negative");
+            inventory_.addNeedsReview(record);
+            record.inventory_delta.clear();
+        }
     }
 }
 
-void GestureApp::onInteractionRecord(const InteractionRecord& record) {
+void GestureApp::onInteractionRecord(InteractionRecord record) {
+    if (record.confirmed &&
+        (record.confirmed->type == FridgeEventType::PutInConfirmed ||
+         record.confirmed->type == FridgeEventType::TakeOutConfirmed ||
+         record.confirmed->type == FridgeEventType::NeedsReview)) {
+        applyInventoryClosure(record);
+    }
+
     const std::string line = interactionRecordToJsonl(record);
     std::cout << "[event] interaction " << line << "\n";
     if (!cfg_.event_jsonl_path.empty()) {
         appendJsonlLine(cfg_.event_jsonl_path, line);
     }
+    session_replay_.saveEventJson(record.session_id, record, line);
     if (use_http_stream_) {
         http_stream_.pushEventJson(line);
     }
@@ -781,9 +941,13 @@ void GestureApp::runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMe
     }
 
     if (item_scan_ready_ms_ == 0) {
-        item_scan_ready_ms_ = doorClosedForItemScan()
-                                  ? meta.timestamp_ms
-                                  : meta.timestamp_ms + cfg_.session_item_scan_delay_ms;
+        if (cfg_.item_timed_scan_enabled) {
+            item_scan_ready_ms_ = meta.timestamp_ms;
+        } else {
+            item_scan_ready_ms_ = doorClosedForItemScan()
+                                      ? meta.timestamp_ms
+                                      : meta.timestamp_ms + cfg_.session_item_scan_delay_ms;
+        }
     }
 
     std::vector<ItemDetection> items;
@@ -917,8 +1081,10 @@ void GestureApp::updateHttpStatus(const TrackInteractionUpdate* fsm_out,
         st.last_event = last_event_text_;
     }
     st.inventory_json = inventory_.itemsJson();
-    st.pending_review = inventory_.pendingActionCount() +
-                        static_cast<int>(inventory_.pendingReview().size());
+    st.recent_confirmed_json = inventory_.recentConfirmedJson();
+    st.pending_review = inventory_.totalPendingCount() + review_queue_.count();
+    st.review_queue_count = review_queue_.count();
+    st.review_queue_json = review_queue_.entriesJson(20);
     st.detect_quality_preset = cfg_.detect_quality_preset;
     st.detect_max_width = cfg_.detect_max_width;
     st.item_detect_max_width = cfg_.item_detect_max_width;
@@ -1010,6 +1176,12 @@ void GestureApp::emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t tim
         gate_.accept(fsm_out.gesture, timestamp_ms, true)) {
         auto e = gate_.consumePending();
         e.session_id = session_.sessionId();
+        CandidateInfo candidate;
+        candidate.type = e.type;
+        candidate.gesture = e.gesture;
+        candidate.track_id = e.track_id;
+        candidate.confidence = e.confidence;
+        session_fusion_.onCandidate(candidate);
         interaction_.onGestureCandidate(e);
         last_event_text_ = gestureTypeName(e.gesture);
         if (events_only) {
@@ -1122,8 +1294,25 @@ bool GestureApp::doorClosedForItemScan() const {
 }
 
 bool GestureApp::itemInferActiveNow(const SessionGate& sg, int64_t timestamp_ms) const {
-    return sg.allow_item_infer || doorClosedForItemScan() || item_scan_scheduler_.scanning() ||
-           (cfg_.item_infer_during_hand_session && session_.handItemInferActive(timestamp_ms));
+    if (!cfg_.item_detector_enabled) {
+        return false;
+    }
+    if (cfg_.item_timed_scan_enabled) {
+        const DoorState door =
+            door_sensor_.active() ? door_sensor_.state() : DoorState::Unknown;
+        if (item_scan_scheduler_.allowItemInfer(timestamp_ms, door)) {
+            return true;
+        }
+        if (cfg_.item_continuous_scan_enabled && doorClosedForItemScan()) {
+            return true;
+        }
+        if (cfg_.item_infer_during_hand_session && door == DoorState::Open &&
+            session_.handItemInferActive(timestamp_ms)) {
+            return true;
+        }
+        return false;
+    }
+    return sg.allow_item_infer;
 }
 
 SessionGate GestureApp::adjustSessionGate(SessionGate sg, const FrameMeta& meta, DoorState door) {
@@ -1143,7 +1332,8 @@ SessionGate GestureApp::adjustSessionGate(SessionGate sg, const FrameMeta& meta,
     }
     const DoorState effective_door =
         door_sensor_.active() ? door_sensor_.state() : door;
-    if (cfg_.item_detector_enabled && effective_door == DoorState::Closed) {
+    if (cfg_.item_continuous_scan_enabled && cfg_.item_detector_enabled &&
+        effective_door == DoorState::Closed) {
         sg.allow_item_infer = true;
     }
     // #region agent log
@@ -1532,6 +1722,7 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     if (!source_->grab(frame, meta)) {
         return false;
     }
+    last_bgr_frame_ = frame.clone();
     last_frame_ts_ms_ = meta.timestamp_ms;
 
     vis_frame = frame;
@@ -1549,10 +1740,8 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
     runInteractionPipeline(frame, meta);
 
     if (!sg.allow_hand_infer) {
-        if (doorClosedForItemScan() || itemInferActiveNow(sg, meta.timestamp_ms)) {
+        if (itemInferActiveNow(sg, meta.timestamp_ms)) {
             runItemDetectionWhileClosed(frame, meta, sg);
-        } else if (cfg_.item_timed_scan_enabled) {
-            runTimedItemScan(frame, meta, sg);
         }
         drawItemDetections(vis_frame);
         updatePreHandStreamStatus(door, sg, meta.timestamp_ms);
@@ -1566,10 +1755,8 @@ bool GestureApp::runOnce(cv::Mat& vis_frame) {
         submitHandDetectFrame(frame);
     }
 
-    if (doorClosedForItemScan()) {
+    if (itemInferActiveNow(sg, meta.timestamp_ms)) {
         runItemDetectionWhileClosed(frame, meta, sg);
-    } else if (cfg_.item_timed_scan_enabled) {
-        runTimedItemScan(frame, meta, sg);
     }
 
     drawItemDetections(vis_frame);

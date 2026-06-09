@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!fridge::loadConfig(config_path, cfg)) {
+    if (!fridge::loadAppConfig(config_path, cfg)) {
         std::cerr << "[warn] config not loaded: " << config_path << ", using defaults\n";
     } else {
         fridge::logLoadedConfig(config_path, cfg);
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
         cfg.infer_submit_log = false;
     }
 
-    std::cerr << "[fridge_gesture] build=fridge-gesture-closed-monitor-v3"
+    std::cerr << "[fridge_gesture] build=fridge-gesture-inventory-closure-v1"
               << " log=" << (cfg.log_quiet && !cfg.post_log_verbose ? "events-only" : "verbose")
               << " config=" << config_path << "\n";
 

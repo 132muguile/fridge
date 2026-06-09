@@ -33,6 +33,11 @@ struct InteractionRecord {
     int active_hand_id = -1;
     float fusion_put_score = 0.f;
     float fusion_take_score = 0.f;
+    float fusion_gesture_score = 0.f;
+    float fusion_item_score = 0.f;
+    float fusion_track_score = 0.f;
+    float fusion_session_score = 0.f;
+    float fusion_final_score = 0.f;
     std::vector<HandHeldFrameSample> hand_held_enter_samples;
     std::vector<HandHeldFrameSample> hand_held_leave_samples;
     std::optional<CandidateInfo> candidate;

@@ -84,6 +84,39 @@ constexpr int kMinSnapshotDelayMs = 100;
 /** Extra grace after hand_leave before stopping item infer during open session. */
 constexpr int kHandInferGraceMs = 800;
 
+/** Interaction orchestrator pipeline (session × hand × item fusion). */
+enum class InteractionPipelinePhase {
+    Standby = 0,
+    DoorOpen,
+    BeforeItemScan,
+    HandInteraction,
+    DoorClose,
+    AfterItemScan,
+    EventFusion,
+    Complete
+};
+
+inline const char* interactionPipelinePhaseName(InteractionPipelinePhase p) {
+    switch (p) {
+        case InteractionPipelinePhase::DoorOpen:
+            return "door_open";
+        case InteractionPipelinePhase::BeforeItemScan:
+            return "before_item_scan";
+        case InteractionPipelinePhase::HandInteraction:
+            return "hand_interaction";
+        case InteractionPipelinePhase::DoorClose:
+            return "door_close";
+        case InteractionPipelinePhase::AfterItemScan:
+            return "after_item_scan";
+        case InteractionPipelinePhase::EventFusion:
+            return "event_fusion";
+        case InteractionPipelinePhase::Complete:
+            return "complete";
+        default:
+            return "standby";
+    }
+}
+
 struct ItemDetection {
     std::string class_name;
     float score = 0.f;

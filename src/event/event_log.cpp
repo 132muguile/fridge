@@ -75,13 +75,16 @@ std::string itemSnapshotToJsonl(int session_id, int64_t ts_ms, const char* tag,
 
 std::string interactionRecordToJsonl(const InteractionRecord& r) {
     std::ostringstream os;
-    os << "{\"session_id\":" << r.session_id << ",\"ts\":" << r.timestamp_ms
-       << ",\"active_hand_id\":" << r.active_hand_id;
+    os << "{\"record_type\":\"event_fusion\""
+       << ",\"session_id\":" << r.session_id << ",\"ts\":" << r.timestamp_ms;
+    os << ",\"candidate_event\":";
     if (r.candidate) {
-        os << ",\"candidate\":{\"type\":\"" << fridgeEventTypeName(r.candidate->type)
+        os << "{\"type\":\"" << fridgeEventTypeName(r.candidate->type)
            << "\",\"track_id\":" << r.candidate->track_id << ",\"gesture\":\""
            << gestureTypeName(r.candidate->gesture) << "\",\"confidence\":"
            << r.candidate->confidence << "}";
+    } else {
+        os << "null";
     }
     os << ",\"before_items\":";
     appendItemsArray(os, r.before_items);
@@ -89,87 +92,25 @@ std::string interactionRecordToJsonl(const InteractionRecord& r) {
     appendItemsArray(os, r.after_items);
     os << ",\"item_delta\":";
     appendDeltaArray(os, r.item_delta);
-
-    os << ",\"hand_held_scores\":{"
-       << "\"enter\":[";
-    for (size_t i = 0; i < r.hand_held_enter_samples.size(); ++i) {
-        if (i > 0) os << ",";
-        const auto& s = r.hand_held_enter_samples[i];
-        os << "{\"holding\":" << (s.holding ? "true" : "false")
-           << ",\"cls\":\"" << s.dominant_class << "\""
-           << ",\"det_score\":" << s.best_score
-           << ",\"overlap\":" << s.overlap_score
-           << ",\"distance\":" << s.distance_score
-           << ",\"temporal\":" << s.temporal_near_hand_score
-           << ",\"motion\":" << s.same_motion_score
-           << ",\"persistence\":" << s.object_persistence_score
-           << ",\"held\":" << s.held_score
-           << ",\"contact\":" << s.contact_score
-           << ",\"occluded\":" << (s.occlusion_flag ? "true" : "false")
-           << "}";
-    }
-    os << "],\"leave\":[";
-    for (size_t i = 0; i < r.hand_held_leave_samples.size(); ++i) {
-        if (i > 0) os << ",";
-        const auto& s = r.hand_held_leave_samples[i];
-        os << "{\"holding\":" << (s.holding ? "true" : "false")
-           << ",\"cls\":\"" << s.dominant_class << "\""
-           << ",\"det_score\":" << s.best_score
-           << ",\"overlap\":" << s.overlap_score
-           << ",\"distance\":" << s.distance_score
-           << ",\"temporal\":" << s.temporal_near_hand_score
-           << ",\"motion\":" << s.same_motion_score
-           << ",\"persistence\":" << s.object_persistence_score
-           << ",\"held\":" << s.held_score
-           << ",\"contact\":" << s.contact_score
-           << ",\"occluded\":" << (s.occlusion_flag ? "true" : "false")
-           << "}";
-    }
-    os << "}";
-
-    if (r.hand_held) {
-        const auto& h = *r.hand_held;
-        os << ",\"hand_held\":{\"enter_valid\":" << (h.enter_valid ? "true" : "false")
-           << ",\"leave_valid\":" << (h.leave_valid ? "true" : "false")
-           << ",\"holding_on_enter\":" << (h.holding_on_enter ? "true" : "false")
-           << ",\"holding_on_leave\":" << (h.holding_on_leave ? "true" : "false")
-           << ",\"class_on_enter\":\"" << h.class_on_enter << "\""
-           << ",\"class_on_leave\":\"" << h.class_on_leave << "\""
-           << ",\"enter_samples\":" << h.enter_sample_count
-           << ",\"leave_samples\":" << h.leave_sample_count << "}";
-    }
-    if (r.object_trajectory) {
-        const auto& t = *r.object_trajectory;
-        os << ",\"object_track\":{\"valid\":" << (t.valid ? "true" : "false")
-           << ",\"action\":\"" << objectTrajectoryActionName(t.action) << "\""
-           << ",\"id\":" << t.track_id
-           << ",\"class\":\"" << t.class_name << "\""
-           << ",\"hand_track_id\":" << t.hand_track_id
-           << ",\"first_zone\":\"" << itemZoneName(t.first_zone) << "\""
-           << ",\"last_zone\":\"" << itemZoneName(t.last_zone) << "\""
-           << ",\"confidence\":" << t.confidence
-           << ",\"hits\":" << t.hit_count
-           << ",\"low_hits\":" << t.low_score_hits
-           << ",\"near_hand_count\":" << t.near_hand_count
-           << ",\"near_hand_streak\":" << t.near_hand_streak
-           << ",\"boundary_cross\":" << t.boundary_cross_count
-           << ",\"occluded_streak\":" << t.occluded_streak
-           << ",\"motion_vx\":" << t.motion_vx
-           << ",\"motion_vy\":" << t.motion_vy
-           << ",\"same_motion_score\":" << t.same_motion_score
-           << "}";
-    }
-
-    os << ",\"fusion_scores\":{\"put\":" << r.fusion_put_score
-       << ",\"take\":" << r.fusion_take_score << "}";
-
+    os << ",\"confirmed_event\":";
     if (r.confirmed) {
-        os << ",\"confirmed_event\":{\"type\":\"" << fridgeEventTypeName(r.confirmed->type)
-           << "\",\"class\":\"" << r.confirmed->class_name << "\",\"quantity\":"
-           << r.confirmed->quantity << ",\"confidence\":" << r.confirmed->confidence << "}";
+        os << "{\"type\":\"" << fridgeEventTypeName(r.confirmed->type) << "\",\"class\":\""
+           << r.confirmed->class_name << "\",\"quantity\":" << r.confirmed->quantity
+           << ",\"confidence\":" << r.confirmed->confidence << "}";
+    } else {
+        os << "null";
     }
     os << ",\"inventory_delta\":";
     appendDeltaArray(os, r.inventory_delta);
+
+    if (r.active_hand_id >= 0) {
+        os << ",\"active_hand_id\":" << r.active_hand_id;
+    }
+    if (r.fusion_final_score > 0.f || r.fusion_gesture_score > 0.f) {
+        os << ",\"fusion_scores\":{\"gesture\":" << r.fusion_gesture_score
+           << ",\"item\":" << r.fusion_item_score << ",\"final\":" << r.fusion_final_score
+           << "}";
+    }
     os << "}";
     return os.str();
 }

@@ -17,6 +17,8 @@
 #include "fridge/core/detect_quality.hpp"
 #include "fridge/perception/jpeg_encode.hpp"
 
+#include "fridge/core/thread_utils.hpp"
+
 namespace fridge {
 namespace {
 
@@ -208,6 +210,37 @@ std::optional<std::string> HttpMjpegServer::consumePendingQualityPreset() {
     return out;
 }
 
+std::string HttpMjpegServer::requestReviewAction(int entry_id, const std::string& action) {
+    if (entry_id < 0 || action.empty()) {
+        return "{\"ok\":false,\"error\":\"bad_request\"}";
+    }
+    if (action != "confirm" && action != "reject" && action != "put_in" &&
+        action != "take_out" && action != "put" && action != "take") {
+        return "{\"ok\":false,\"error\":\"unknown_action\"}";
+    }
+    PendingReviewAction req;
+    req.entry_id = entry_id;
+    req.action = action;
+    {
+        std::lock_guard<std::mutex> lock(review_mutex_);
+        pending_review_action_ = req;
+    }
+    std::ostringstream os;
+    os << "{\"ok\":true,\"id\":" << entry_id << ",\"action\":\"" << jsonEscape(action) << "\"}";
+    return os.str();
+}
+
+std::optional<HttpMjpegServer::PendingReviewAction>
+HttpMjpegServer::consumePendingReviewAction() {
+    std::lock_guard<std::mutex> lock(review_mutex_);
+    if (!pending_review_action_) {
+        return std::nullopt;
+    }
+    PendingReviewAction out = *pending_review_action_;
+    pending_review_action_.reset();
+    return out;
+}
+
 void HttpMjpegServer::pushEventJson(const std::string& json_object) {
     if (json_object.empty()) {
         return;
@@ -240,10 +273,15 @@ std::string HttpMjpegServer::statusJson() const {
        << ",\"gesture\":\"" << jsonEscape(s.gesture) << "\""
        << ",\"track_count\":" << s.track_count << ",\"dwell_frames\":" << s.dwell_frames
        << ",\"motion\":" << s.motion_score << ",\"pending_review\":" << s.pending_review
+       << ",\"review_queue_count\":" << s.review_queue_count
        << ",\"detect_quality_preset\":\"" << jsonEscape(s.detect_quality_preset) << "\""
        << ",\"detect_max_width\":" << s.detect_max_width
        << ",\"item_detect_max_width\":" << s.item_detect_max_width
-       << ",\"inventory\":" << (s.inventory_json.empty() ? "[]" : s.inventory_json) << "}";
+       << ",\"inventory\":" << (s.inventory_json.empty() ? "[]" : s.inventory_json)
+       << ",\"recent_confirmed\":"
+       << (s.recent_confirmed_json.empty() ? "[]" : s.recent_confirmed_json)
+       << ",\"review_queue\":"
+       << (s.review_queue_json.empty() ? "[]" : s.review_queue_json) << "}";
     return os.str();
 }
 
@@ -326,7 +364,8 @@ header h1{font-size:1rem;font-weight:600;letter-spacing:.02em}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--warn);flex-shrink:0}
 .dot.live{background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .dot.err{background:var(--err)}
-main{flex:1;display:grid;grid-template-columns:1fr min(240px,22vw);gap:0;align-items:start}
+.dot.err{background:var(--err)}
+main{flex:1;display:grid;grid-template-columns:1fr min(280px,28vw);gap:0;align-items:start}
 @media(max-width:900px){main{grid-template-columns:1fr;grid-template-rows:auto auto}}
 .video-wrap{position:relative;background:#000;display:flex;align-items:center;justify-content:center;
   justify-self:center;margin:14px auto;overflow:hidden;border-radius:8px;
@@ -339,8 +378,8 @@ main{flex:1;display:grid;grid-template-columns:1fr min(240px,22vw);gap:0;align-i
   align-items:center;justify-content:center;gap:8px;color:var(--muted);pointer-events:none}
 .video-placeholder.hidden{display:none}
 aside{background:var(--panel);border-left:1px solid var(--border);display:flex;flex-direction:column;
-  max-height:calc(100vh - 52px);overflow:hidden}
-@media(max-width:900px){aside{border-left:none;border-top:1px solid var(--border);max-height:280px}}
+  max-height:calc(100vh - 52px);overflow-y:auto;overflow-x:hidden}
+@media(max-width:900px){aside{border-left:none;border-top:1px solid var(--border);max-height:42vh}}
 .panel{padding:12px 14px;border-bottom:1px solid var(--border)}
 .panel h2{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:10px}
 .status-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -369,6 +408,25 @@ aside{background:var(--panel);border-left:1px solid var(--border);display:flex;f
 .inv-meta .miss{color:var(--warn);font-weight:600}
 .inv-empty{color:var(--muted);padding:8px;font-size:.82rem}
 .inv-hint{font-size:.72rem;color:var(--muted);margin-top:6px}
+.review-list{max-height:200px;overflow-y:auto;font-size:.82rem}
+.review-row{padding:8px;margin-bottom:6px;background:var(--bg);border:1px solid var(--border);
+  border-radius:8px;border-left:3px solid var(--warn)}
+.review-top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.review-row .cls{font-weight:600;flex:1;min-width:0}
+.review-row .meta{font-size:.7rem;color:var(--muted);margin-top:4px}
+.review-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.review-btns button{padding:4px 8px;font-size:.72rem}
+.review-btns button.confirm{border-color:var(--ok);color:var(--ok)}
+.review-btns button.reject{border-color:var(--err);color:var(--err)}
+.review-bar{position:fixed;z-index:200;right:0;bottom:0;width:min(280px,28vw);
+  background:var(--panel);border-top:2px solid var(--warn);border-left:1px solid var(--border);
+  padding:12px 14px;box-shadow:0 -6px 24px rgba(0,0,0,.45)}
+.review-bar.hidden{display:none}
+.review-bar-head{font-size:.85rem;font-weight:700;color:var(--warn);margin-bottom:4px}
+.review-bar-meta{font-size:.72rem;color:var(--muted);margin-bottom:10px;line-height:1.4}
+@media(max-width:900px){.review-bar{left:0;width:100%;border-left:none}}
+.stat.clickable{cursor:pointer}
+.stat.clickable:hover{border-color:var(--warn)}
 .toolbar{display:flex;gap:8px;flex-wrap:wrap}
 button{background:var(--bg);color:var(--text);border:1px solid var(--border);
   border-radius:6px;padding:6px 12px;font-size:.82rem;cursor:pointer}
@@ -412,8 +470,15 @@ body.sidebar-hidden aside{display:none}
         <div class="stat"><label>跟踪</label><span id="statTracks">0</span></div>
         <div class="stat"><label>停留帧</label><span id="statDwell">0</span></div>
         <div class="stat"><label>运动</label><span id="statMotion">0</span></div>
+        <div class="stat" id="statReview"><label>待确认</label><span>0</span></div>
+        <div class="stat wide" id="statConfirmed"><label>最近确认</label><span>—</span></div>
         <div class="stat wide"><label>最近事件</label><span id="statEvent">—</span></div>
       </div>
+    </div>
+    <div class="panel">
+      <h2>待确认 · 人工复核</h2>
+      <p class="inv-hint" style="margin:-4px 0 8px">点击下方按钮确认后才会写入库存</p>
+      <div class="review-list" id="reviewList"><div class="inv-empty">暂无待确认</div></div>
     </div>
     <div class="panel">
       <h2>检测画质</h2>
@@ -432,7 +497,12 @@ body.sidebar-hidden aside{display:none}
     </div>
   </aside>
 </main>
-<footer>视频 <code>/stream</code> · 状态 <code>/api/status</code> · 画质 <code>/api/quality</code> · 请使用板子 IP 访问（非 localhost）</footer>
+<div id="reviewBar" class="review-bar hidden">
+  <div class="review-bar-head">⚠ 待确认 · 请操作</div>
+  <div class="review-bar-meta" id="reviewBarMeta">—</div>
+  <div class="review-btns" id="reviewBarBtns"></div>
+</div>
+<footer>UI review-v2 · 视频 <code>/stream</code> · 复核 <code>POST /api/review?id=0&amp;action=confirm</code> · 请强制刷新 Ctrl+F5</footer>
 <script>
 (function(){
   const stream=document.getElementById('stream');
@@ -556,7 +626,100 @@ body.sidebar-hidden aside{display:none}
           '</span><span class="qty">×'+qty+'</span></div>'+meta+'</div>';
       }).join('');
     }
-    hint.textContent=pending>0?('待关门确认/复核 '+pending+' 条'):'';
+    hint.textContent=pending>0?('待确认 '+pending+' 条（含 review_queue）'):'';
+  }
+
+  const reasonLabels={
+    needs_review:'需复核',low_confidence_confirmed:'低置信确认',
+    multi_item_delta:'多物品变化',empty_before_or_after:'快照为空',
+    item_delta_without_candidate:'无手势有变化',inventory_negative:'库存将变负',
+    class_conflict_take_vs_add:'取出/增加冲突',class_conflict_put_vs_remove:'放入/减少冲突'
+  };
+
+  let lastReviewJson='';
+
+  function reviewBtnHtml(id){
+    return '<button type="button" class="confirm" data-action="confirm" data-id="'+id+'">✓ 确认</button>'
+      +'<button type="button" data-action="put_in" data-id="'+id+'">放入</button>'
+      +'<button type="button" data-action="take_out" data-id="'+id+'">取出</button>'
+      +'<button type="button" class="reject" data-action="reject" data-id="'+id+'">✗ 驳回</button>';
+  }
+
+  function wireReviewButtons(root){
+    if(!root) return;
+    root.querySelectorAll('button[data-action]').forEach(function(btn){
+      btn.onclick=function(){
+        submitReview(btn.getAttribute('data-id'),btn.getAttribute('data-action'));
+      };
+    });
+  }
+
+  function reviewRowHtml(r){
+    const cls=escHtml(r.class||'?');
+    const reason=reasonLabels[r.reason]||r.reason||'—';
+    const ctype=labels[r.confirmed_type]||r.confirmed_type||'—';
+    const delta=r.item_delta!=null&&r.item_delta!==0
+      ?(r.item_delta>0?(' +'+r.item_delta):(' '+r.item_delta)):'';
+    const qty=r.quantity!=null?r.quantity:1;
+    return '<div class="review-row" data-id="'+r.id+'">'
+      +'<div class="review-top"><span class="cls">'+cls+delta+'</span>'
+      +'<span>×'+qty+'</span></div>'
+      +'<div class="meta">'+escHtml(reason)+' · '+escHtml(ctype)
+      +' · 会话 '+r.session_id+'</div>'
+      +'<div class="review-btns">'+reviewBtnHtml(r.id)+'</div></div>';
+  }
+
+  function updateReviewUi(list){
+    const el=document.getElementById('reviewList');
+    const bar=document.getElementById('reviewBar');
+    const barMeta=document.getElementById('reviewBarMeta');
+    const barBtns=document.getElementById('reviewBarBtns');
+    if(!list||!list.length){
+      if(el) el.innerHTML='<div class="inv-empty">暂无待确认</div>';
+      if(bar) bar.classList.add('hidden');
+      return;
+    }
+    if(el){
+      el.innerHTML=list.map(reviewRowHtml).join('');
+      wireReviewButtons(el);
+    }
+    if(bar&&barMeta&&barBtns){
+      bar.classList.remove('hidden');
+      const r=list[0];
+      const cls=r.class||'?';
+      const delta=r.item_delta!=null&&r.item_delta!==0
+        ?(r.item_delta>0?(' +'+r.item_delta):(' '+r.item_delta)):'';
+      let meta=cls+delta+' · 会话 '+r.session_id;
+      if(list.length>1) meta+=' · 还有 '+(list.length-1)+' 条（见上方列表）';
+      barMeta.textContent=meta;
+      barBtns.innerHTML=reviewBtnHtml(r.id);
+      wireReviewButtons(barBtns);
+    }
+  }
+
+  async function submitReview(id,action){
+    if(id==null||!action) return;
+    try{
+      const r=await fetch('/api/review?id='+encodeURIComponent(id)
+        +'&action='+encodeURIComponent(action),{method:'POST'});
+      const j=await r.json();
+      if(!j.ok) return;
+      lastReviewJson='';
+      pollStatus();
+      pollEvents();
+    }catch(e){}
+  }
+
+  function renderRecentConfirmed(list){
+    const el=document.getElementById('statConfirmed');
+    if(!el) return;
+    if(!list||!list.length){ el.querySelector('span').textContent='—'; return; }
+    const c=list[list.length-1];
+    const tag=labels[c.type]||c.type||'—';
+    let txt=tag;
+    if(c.class) txt+=' · '+c.class;
+    if(c.quantity) txt+=(c.type&&c.type.indexOf('take')>=0?' -':' +')+c.quantity;
+    el.querySelector('span').textContent=txt;
   }
 
   let lastInvJson='';
@@ -617,7 +780,7 @@ body.sidebar-hidden aside{display:none}
       const s=await r.json();
       const fsmEl=document.getElementById('statFsm');
       const doorClosed=s.door==='closed';
-      const itemActive=!!(s.item_infer_active||(doorClosed&&s.item_ready));
+      const itemActive=!!s.item_infer_active;
       let modeText='—';
       if(itemActive) modeText='物品识别中';
       else if(s.hand_infer_active) modeText=fsmLabels[s.fsm]||s.fsm||'手势识别';
@@ -661,8 +824,28 @@ body.sidebar-hidden aside{display:none}
         evText=labels[evRaw]||evRaw;
       }
       document.getElementById('statEvent').textContent=evText;
+      const reviewEl=document.getElementById('statReview');
+      if(reviewEl){
+        const rq=s.review_queue_count||0;
+        const pr=s.pending_review||0;
+        const pending=Math.max(rq,pr);
+        reviewEl.querySelector('span').textContent=String(pending);
+        reviewEl.className='stat clickable'+(pending>0?' fsm-inside':'');
+        reviewEl.title=pending>0?'点击滚动到待确认区域':'';
+        reviewEl.onclick=pending>0?function(){
+          const t=document.getElementById('reviewList');
+          if(t) t.scrollIntoView({behavior:'smooth',block:'start'});
+        }:null;
+      }
+      renderRecentConfirmed(s.recent_confirmed||[]);
       const inv=s.inventory||[];
-      const invKey=JSON.stringify(inv)+':'+(s.pending_review||0);
+      const rqList=s.review_queue||[];
+      const rqKey=JSON.stringify(rqList)+':'+(s.review_queue_count||0);
+      if(rqKey!==lastReviewJson){
+        lastReviewJson=rqKey;
+        updateReviewUi(rqList);
+      }
+      const invKey=JSON.stringify(inv)+':'+(s.pending_review||0)+':'+(s.recent_confirmed||[]).length;
       if(invKey!==lastInvJson){
         lastInvJson=invKey;
         renderInventory(inv,s.pending_review||0);
@@ -699,6 +882,9 @@ body.sidebar-hidden aside{display:none}
   pollStatus();pollEvents();
   setInterval(pollStatus,400);
   setInterval(pollEvents,600);
+  fetch('/api/review_queue').then(function(r){return r.json();}).then(function(list){
+    if(Array.isArray(list)&&list.length) updateReviewUi(list);
+  }).catch(function(){});
 })();
 </script>
 </body>
@@ -752,6 +938,7 @@ void HttpMjpegServer::publishFrame(const cv::Mat& bgr) {
 }
 
 void HttpMjpegServer::encodeLoop() {
+    normalizeCurrentThreadScheduling();
     const auto period = std::chrono::microseconds(1000000 / fps_);
     while (running_) {
         const auto tick_start = std::chrono::steady_clock::now();
@@ -781,6 +968,7 @@ void HttpMjpegServer::encodeLoop() {
 }
 
 void HttpMjpegServer::serveLoop() {
+    normalizeCurrentThreadScheduling();
     server_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd_ < 0) {
         std::cerr << "[HttpMjpeg] socket failed\n";
@@ -875,6 +1063,35 @@ void HttpMjpegServer::serveClient(int client) {
         ::close(client);
         return;
     }
+    if (path == "/api/review") {
+        if (!requestIsPost(req)) {
+            sendHttpResponse(client, 405, "application/json; charset=utf-8",
+                             "{\"ok\":false,\"error\":\"method_not_allowed\"}");
+        } else {
+            int entry_id = -1;
+            try {
+                entry_id = std::stoi(queryParam(query, "id"));
+            } catch (...) {
+                entry_id = -1;
+            }
+            const std::string action = queryParam(query, "action");
+            sendHttpResponse(client, 200, "application/json; charset=utf-8",
+                             requestReviewAction(entry_id, action));
+        }
+        ::close(client);
+        return;
+    }
+    if (path == "/api/review_queue") {
+        HttpMjpegWebStatus s;
+        {
+            std::lock_guard<std::mutex> lock(status_mutex_);
+            s = web_status_;
+        }
+        sendHttpResponse(client, 200, "application/json; charset=utf-8",
+                         s.review_queue_json.empty() ? "[]" : s.review_queue_json);
+        ::close(client);
+        return;
+    }
 
     const bool wants_stream = path == "/stream" || path == "/mjpeg";
 
@@ -886,7 +1103,15 @@ void HttpMjpegServer::serveClient(int client) {
 
     if (!wants_stream) {
         const std::string body = buildIndexHtml(port_);
-        sendHttpResponse(client, 200, "text/html; charset=utf-8", body);
+        const std::string header =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/html; charset=utf-8\r\n"
+            "Cache-Control: no-cache, no-store, must-revalidate\r\n"
+            "Pragma: no-cache\r\n"
+            "Content-Length: " +
+            std::to_string(body.size()) + "\r\n\r\n";
+        sendAll(client, header.c_str(), header.size());
+        sendAll(client, body.c_str(), body.size());
         ::close(client);
         return;
     }

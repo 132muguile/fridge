@@ -30,7 +30,12 @@ struct HttpMjpegWebStatus {
     float motion_score = 0.f;
     /** JSON array of inventory items, e.g. [{"category":"apple","quantity":2,...}] */
     std::string inventory_json = "[]";
+    /** JSON array of recent confirmed events. */
+    std::string recent_confirmed_json = "[]";
     int pending_review = 0;
+    int review_queue_count = 0;
+    /** JSON array of pending review entries for the web panel. */
+    std::string review_queue_json = "[]";
     std::string detect_quality_preset = "balanced";
     int detect_max_width = 0;
     int item_detect_max_width = 0;
@@ -46,6 +51,12 @@ public:
     /** Queue preset change; main loop applies via consumePendingQualityPreset(). */
     std::string requestQualityPresetChange(const std::string& preset_id);
     std::optional<std::string> consumePendingQualityPreset();
+    struct PendingReviewAction {
+        int entry_id = -1;
+        std::string action;
+    };
+    std::string requestReviewAction(int entry_id, const std::string& action);
+    std::optional<PendingReviewAction> consumePendingReviewAction();
     bool isRunning() const { return running_; }
 
 private:
@@ -82,6 +93,9 @@ private:
 
     mutable std::mutex quality_mutex_;
     std::optional<std::string> pending_quality_preset_;
+
+    mutable std::mutex review_mutex_;
+    std::optional<PendingReviewAction> pending_review_action_;
 };
 
 }  // namespace fridge

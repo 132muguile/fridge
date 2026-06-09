@@ -63,6 +63,7 @@ private:
     void tryFuseAfterCandidate(int64_t timestamp_ms);
     void tryFuseIfReady();
     void emitRecord(InteractionRecord record);
+    void setPipelinePhase(InteractionPipelinePhase phase, const char* reason);
     CandidateInfo toCandidateInfo(const FridgeEvent& e) const;
 
     AppConfig cfg_;
@@ -74,6 +75,7 @@ private:
 
     std::vector<ItemDetection> before_items_;
     std::vector<ItemDetection> after_items_;
+    std::vector<std::vector<ItemDetection>> after_aggregate_buffer_;
     std::vector<ItemDetection> closed_baseline_;
     std::vector<ItemDetection> open_probe_;
     std::vector<ItemDetection> display_items_;
@@ -86,6 +88,7 @@ private:
     bool after_scheduled_ = false;
     bool pending_fuse_ = false;
     int64_t pending_fuse_ts_ = 0;
+    InteractionPipelinePhase pipeline_phase_ = InteractionPipelinePhase::Standby;
 
 public:
     void setInteractionCallback(InteractionCallback cb) { on_record_ = std::move(cb); }

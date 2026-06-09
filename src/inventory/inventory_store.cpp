@@ -1,5 +1,6 @@
 #include "fridge/inventory/inventory_store.hpp"
 
+#include "fridge/core/types.hpp"
 #include "fridge/inventory/item_diff.hpp"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <sys/stat.h>
 
 namespace fridge {
 
@@ -103,15 +105,25 @@ bool InventoryStore::load(const std::string& path) {
     std::string line;
     while (std::getline(in, line)) {
         line = trim(line);
-        if (line.find("\"category\"") != std::string::npos) {
+        if (line.find("\"category\"") != std::string::npos ||
+            line.find("\"class\"") != std::string::npos) {
             if (in_item) {
                 items_.push_back(cur);
             }
             cur = {};
             in_item = true;
-            cur.category = extractQuoted(line, "\"category\"");
+            if (line.find("\"class\"") != std::string::npos) {
+                cur.category = extractQuoted(line, "\"class\"");
+            } else {
+                cur.category = extractQuoted(line, "\"category\"");
+            }
             cur.name = cur.category;
             cur.confidence = 0.75f;
+        } else if (in_item && line.find("\"category\"") != std::string::npos) {
+            cur.category = extractQuoted(line, "\"category\"");
+            if (cur.name.empty()) {
+                cur.name = cur.category;
+            }
         } else if (in_item && line.find("\"name\"") != std::string::npos) {
             cur.name = extractQuoted(line, "\"name\"");
         } else if (in_item && line.find("\"quantity\"") != std::string::npos) {
@@ -136,6 +148,19 @@ bool InventoryStore::save() const {
     if (path_.empty()) {
         return false;
     }
+    const auto slash = path_.find_last_of('/');
+    if (slash != std::string::npos) {
+        std::string dir;
+        for (size_t i = 0; i < slash; ++i) {
+            if (path_[i] == '/' && !dir.empty()) {
+                mkdir(dir.c_str(), 0755);
+            }
+            dir.push_back(path_[i]);
+        }
+        if (!dir.empty()) {
+            mkdir(dir.c_str(), 0755);
+        }
+    }
     std::ofstream out(path_);
     if (!out) {
         return false;
@@ -143,11 +168,11 @@ bool InventoryStore::save() const {
     out << "{\n  \"items\": [\n";
     for (size_t i = 0; i < items_.size(); ++i) {
         const auto& it = items_[i];
-        out << "    {\"category\":\"" << it.category << "\",\"name\":\"" << it.name
-            << "\",\"quantity\":" << it.quantity << ",\"confidence\":" << it.confidence
-            << ",\"missing_streak\":" << it.missing_streak
+        out << "    {\"class\":\"" << it.category << "\",\"category\":\"" << it.category
+            << "\",\"name\":\"" << it.name << "\",\"quantity\":" << it.quantity
+            << ",\"confidence\":" << it.confidence << ",\"missing_streak\":" << it.missing_streak
             << ",\"last_seen_closed_scan\":" << it.last_seen_closed_scan
-            << ",\"updated_at\":" << it.updated_at << "}";
+            << ",\"updated_at\":" << it.updated_at << ",\"source\":\"vision_confirmed\"}";
         if (i + 1 < items_.size()) {
             out << ",";
         }
@@ -160,7 +185,8 @@ bool InventoryStore::save() const {
 
 void InventoryStore::touchItem(const std::string& category, int delta, int64_t timestamp_ms,
                                std::vector<ItemCountDelta>& inventory_delta_out,
-                               float confidence_after) {
+                               float confidence_after, const char* source) {
+    (void)source;
     if (category.empty() || delta == 0) {
         return;
     }
@@ -191,17 +217,52 @@ void InventoryStore::touchItem(const std::string& category, int delta, int64_t t
     }
 }
 
+void InventoryStore::pushRecentConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms,
+                                         int session_id) {
+    ConfirmedEventSummary s;
+    s.type = confirmed.type;
+    s.class_name = confirmed.class_name;
+    s.quantity = confirmed.quantity;
+    s.confidence = confirmed.confidence;
+    s.timestamp_ms = timestamp_ms;
+    s.session_id = session_id;
+    recent_confirmed_.push_back(s);
+    while (recent_confirmed_.size() > kMaxRecentConfirmed) {
+        recent_confirmed_.erase(recent_confirmed_.begin());
+    }
+}
+
+bool InventoryStore::tryApplyConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms,
+                                       int session_id,
+                                       std::vector<ItemCountDelta>& inventory_delta_out) {
+    if (confirmed.type == FridgeEventType::TakeOutConfirmed) {
+        const std::string cls = sanitizeItemClass(confirmed.class_name);
+        const InventoryItem* it = findItem(cls);
+        const int cur = it ? it->quantity : 0;
+        if (cur < confirmed.quantity) {
+            std::cout << "[inventory] reject take_out would go negative cls=" << cls
+                      << " have=" << cur << " need=" << confirmed.quantity << "\n";
+            return false;
+        }
+    }
+    applyConfirmed(confirmed, timestamp_ms, session_id, inventory_delta_out);
+    return true;
+}
+
 void InventoryStore::applyConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms,
+                                    int session_id,
                                     std::vector<ItemCountDelta>& inventory_delta_out) {
     inventory_delta_out.clear();
     switch (confirmed.type) {
         case FridgeEventType::PutInConfirmed:
             touchItem(confirmed.class_name, confirmed.quantity, timestamp_ms, inventory_delta_out,
-                      std::max(0.82f, confirmed.confidence));
+                      std::max(0.82f, confirmed.confidence), "vision_confirmed");
+            pushRecentConfirmed(confirmed, timestamp_ms, session_id);
             break;
         case FridgeEventType::TakeOutConfirmed:
             touchItem(confirmed.class_name, -confirmed.quantity, timestamp_ms, inventory_delta_out,
-                      std::max(0.85f, confirmed.confidence));
+                      std::max(0.85f, confirmed.confidence), "vision_confirmed");
+            pushRecentConfirmed(confirmed, timestamp_ms, session_id);
             break;
         default:
             break;
@@ -211,6 +272,25 @@ void InventoryStore::applyConfirmed(const ConfirmedInfo& confirmed, int64_t time
 
 void InventoryStore::addNeedsReview(const InteractionRecord& record) {
     pending_review_.push_back(record);
+    save();
+}
+
+void InventoryStore::dropPendingReview(int session_id, int64_t timestamp_ms) {
+    const auto it = std::remove_if(
+        pending_review_.begin(), pending_review_.end(),
+        [session_id, timestamp_ms](const InteractionRecord& r) {
+            if (r.session_id != session_id) {
+                return false;
+            }
+            if (timestamp_ms > 0 && r.timestamp_ms != timestamp_ms) {
+                return false;
+            }
+            return true;
+        });
+    if (it == pending_review_.end()) {
+        return;
+    }
+    pending_review_.erase(it, pending_review_.end());
     save();
 }
 
@@ -266,7 +346,7 @@ void InventoryStore::confirmPendingFromClosedScanOnly(
 
         if (confirmed) {
             std::vector<ItemCountDelta> d;
-            applyConfirmed(c, 0, d);
+            applyConfirmed(c, 0, p.session_id, d);
             std::cout << "[inventory] closed_scan_light confirmed "
                       << fridgeEventTypeName(c.type) << ":" << cls << "\n";
         } else {
@@ -351,7 +431,7 @@ void InventoryStore::confirmPendingFromObservation(const std::map<std::string, i
         if (confirmed) {
             out.confirmed_from_pending.push_back(c);
             std::vector<ItemCountDelta> d;
-            applyConfirmed(c, timestamp_ms, d);
+            applyConfirmed(c, timestamp_ms, p.session_id, d);
             out.observation_deltas.insert(out.observation_deltas.end(), d.begin(), d.end());
             std::cout << "[inventory] closed_scan confirmed "
                       << fridgeEventTypeName(c.type) << ":" << cls << "\n";
@@ -464,11 +544,28 @@ std::string InventoryStore::itemsJson() const {
             os << ",";
         }
         const auto& it = items_[i];
-        os << "{\"category\":\"" << it.category << "\",\"name\":\"" << it.name
-           << "\",\"quantity\":" << it.quantity << ",\"confidence\":" << it.confidence
-           << ",\"missing_streak\":" << it.missing_streak
+        os << "{\"class\":\"" << it.category << "\",\"category\":\"" << it.category
+           << "\",\"name\":\"" << it.name << "\",\"quantity\":" << it.quantity
+           << ",\"confidence\":" << it.confidence << ",\"missing_streak\":" << it.missing_streak
            << ",\"last_seen_closed_scan\":" << it.last_seen_closed_scan
-           << ",\"updated_at\":" << it.updated_at << "}";
+           << ",\"updated_at\":" << it.updated_at << ",\"source\":\"vision_confirmed\"}";
+    }
+    os << "]";
+    return os.str();
+}
+
+std::string InventoryStore::recentConfirmedJson() const {
+    std::ostringstream os;
+    os << "[";
+    for (size_t i = 0; i < recent_confirmed_.size(); ++i) {
+        if (i > 0) {
+            os << ",";
+        }
+        const auto& c = recent_confirmed_[i];
+        os << "{\"type\":\"" << fridgeEventTypeName(c.type) << "\",\"class\":\""
+           << c.class_name << "\",\"quantity\":" << c.quantity << ",\"confidence\":"
+           << c.confidence << ",\"ts\":" << c.timestamp_ms << ",\"session_id\":" << c.session_id
+           << "}";
     }
     os << "]";
     return os.str();

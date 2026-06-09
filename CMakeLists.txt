@@ -103,6 +103,9 @@ target_link_libraries(fridge_gesture_logic PUBLIC fridge_core ${FRIDGE_OPENCV_CO
 add_library(fridge_inventory
     src/inventory/inventory_store.cpp
     src/inventory/item_diff.cpp
+    src/inventory/review_queue.cpp
+    src/inventory/inventory_review.cpp
+    src/inventory/manual_review.cpp
 )
 target_include_directories(fridge_inventory PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fridge_inventory PUBLIC fridge_core)
@@ -114,6 +117,7 @@ add_library(fridge_session
     src/session/object_interaction_tracker.cpp
     src/session/session_controller.cpp
     src/session/event_fusion.cpp
+    src/session/session_event_fusion.cpp
     src/session/interaction_orchestrator.cpp
     src/session/item_scan_scheduler.cpp
 )
@@ -134,6 +138,7 @@ target_link_libraries(fridge_event PUBLIC fridge_core)
 # ---------------------------------------------------------------------------
 add_library(fridge_application
     src/application/gesture_app.cpp
+    src/application/session_replay.cpp
 )
 target_include_directories(fridge_application PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fridge_application PUBLIC

@@ -2,6 +2,7 @@
 
 #include "fridge/runtime/postprocess_executor.hpp"
 #include "fridge/runtime/preprocess_executor.hpp"
+#include "fridge/core/thread_utils.hpp"
 
 #include <future>
 #include <iostream>
@@ -254,6 +255,7 @@ void AsyncItemDetector::runSingleFrameJob(cv::Mat frame, bool is_snapshot,
 }
 
 void AsyncItemDetector::workerLoop() {
+    normalizeCurrentThreadScheduling();
     while (true) {
         cv::Mat frame;
         DetectFramePrep prep;

@@ -40,4 +40,8 @@ std::vector<ItemCountDelta> diffItems(const std::vector<ItemDetection>& before,
                                       const std::vector<ItemDetection>& after,
                                       float iou_match_thresh, bool prefer_iou);
 
+/** Per-class max-count merge across frames (reduces single-frame flicker). */
+std::vector<ItemDetection> aggregateItemSnapshots(
+    const std::vector<std::vector<ItemDetection>>& frames);
+
 }  // namespace fridge

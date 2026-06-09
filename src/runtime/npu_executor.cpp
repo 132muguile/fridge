@@ -4,6 +4,8 @@
 #include <iostream>
 #include <utility>
 
+#include "fridge/core/thread_utils.hpp"
+
 namespace fridge {
 
 NpuExecutor& NpuExecutor::instance() {
@@ -212,6 +214,7 @@ std::shared_ptr<NpuExecutor::Job> NpuExecutor::dequeueJob() {
 }
 
 void NpuExecutor::workerLoop() {
+    normalizeCurrentThreadScheduling();
     while (true) {
         std::shared_ptr<Job> job;
         {

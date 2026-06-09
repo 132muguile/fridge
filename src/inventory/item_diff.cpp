@@ -103,4 +103,40 @@ std::vector<ItemCountDelta> diffItems(const std::vector<ItemDetection>& before,
     return diffItemsByCount(before, after);
 }
 
+std::vector<ItemDetection> aggregateItemSnapshots(
+    const std::vector<std::vector<ItemDetection>>& frames) {
+    if (frames.empty()) {
+        return {};
+    }
+    if (frames.size() == 1) {
+        return frames.front();
+    }
+
+    std::map<std::string, int> max_count;
+    std::map<std::string, std::vector<const ItemDetection*>> pool;
+    for (const auto& frame : frames) {
+        const auto counts = countByClass(frame);
+        for (const auto& [cls, cnt] : counts) {
+            max_count[cls] = std::max(max_count[cls], cnt);
+        }
+        for (const auto& det : frame) {
+            const std::string cls = sanitizeItemClass(det.class_name);
+            pool[cls].push_back(&det);
+        }
+    }
+
+    std::vector<ItemDetection> out;
+    for (const auto& [cls, target] : max_count) {
+        auto& refs = pool[cls];
+        std::sort(refs.begin(), refs.end(), [](const ItemDetection* a, const ItemDetection* b) {
+            return a->score > b->score;
+        });
+        const int take = std::min(target, static_cast<int>(refs.size()));
+        for (int i = 0; i < take; ++i) {
+            out.push_back(*refs[static_cast<size_t>(i)]);
+        }
+    }
+    return out;
+}
+
 }  // namespace fridge

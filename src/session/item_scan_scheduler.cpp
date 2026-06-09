@@ -23,6 +23,9 @@ void ItemScanScheduler::onDoorOpen(int64_t timestamp_ms) {
     if (!cfg_.item_timed_scan_enabled) {
         return;
     }
+    if (cfg_.item_open_scan_duration_ms <= 0) {
+        return;
+    }
     phase_ = Phase::OpenScan;
     scanning_ = true;
     scan_until_ms_ = timestamp_ms + std::max(200, cfg_.item_open_scan_duration_ms);

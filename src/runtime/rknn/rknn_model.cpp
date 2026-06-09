@@ -4,6 +4,8 @@
 #include <iostream>
 #include <limits>
 
+#include "fridge/core/thread_utils.hpp"
+
 namespace fridge {
 namespace {
 
@@ -64,6 +66,7 @@ bool RknnModel::initContext() {
         return false;
     }
 
+    normalizeCurrentThreadScheduling();
     int ret = rknn_init(&ctx_, blob_.data(), static_cast<uint32_t>(blob_.size()), 0, nullptr);
     if (ret < 0) {
         std::cerr << "[RknnModel] rknn_init failed ret=" << ret << std::endl;

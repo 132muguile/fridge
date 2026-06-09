@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!fridge::loadConfig(config_path, cfg)) {
+    if (!fridge::loadAppConfig(config_path, cfg)) {
         std::cerr << "[warn] config not loaded: " << config_path << "\n";
     } else {
         fridge::logLoadedConfig(config_path, cfg);

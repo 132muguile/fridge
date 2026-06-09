@@ -73,6 +73,9 @@ void SessionController::updateGate(DoorState door) {
         if (!cfg_.item_detector_enabled) {
             return;
         }
+        if (cfg_.item_timed_scan_enabled && !cfg_.item_continuous_scan_enabled) {
+            return;
+        }
         if (door == DoorState::Closed) {
             gate_.allow_item_infer = true;
         }

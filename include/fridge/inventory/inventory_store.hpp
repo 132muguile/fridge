@@ -26,6 +26,15 @@ struct ClosedBaselineResult {
     bool session_had_hand = false;
 };
 
+struct ConfirmedEventSummary {
+    FridgeEventType type = FridgeEventType::None;
+    std::string class_name;
+    int quantity = 0;
+    float confidence = 0.f;
+    int64_t timestamp_ms = 0;
+    int session_id = 0;
+};
+
 class InventoryStore {
 public:
     explicit InventoryStore(const AppConfig& cfg);
@@ -33,9 +42,13 @@ public:
     bool load(const std::string& path);
     bool save() const;
 
-    void applyConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms,
+    /** Returns false if take would drive quantity negative (caller should queue review). */
+    bool tryApplyConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms, int session_id,
+                           std::vector<ItemCountDelta>& inventory_delta_out);
+    void applyConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms, int session_id,
                         std::vector<ItemCountDelta>& inventory_delta_out);
     void addNeedsReview(const InteractionRecord& record);
+    void dropPendingReview(int session_id, int64_t timestamp_ms);
     void addPendingAction(int session_id, int64_t timestamp_ms, const ConfirmedInfo& pending);
 
     /** Conservative closed-door observation confirmation-only (no deduction). */
@@ -48,14 +61,24 @@ public:
     std::vector<InventoryItem> list() const;
     const std::vector<InteractionRecord>& pendingReview() const { return pending_review_; }
     const std::vector<PendingAction>& pendingActions() const { return pending_actions_; }
+    const std::vector<ConfirmedEventSummary>& recentConfirmed() const {
+        return recent_confirmed_;
+    }
+    int pendingReviewCount() const { return static_cast<int>(pending_review_.size()); }
     int pendingActionCount() const { return static_cast<int>(pending_actions_.size()); }
+    int totalPendingCount() const {
+        return pendingReviewCount() + pendingActionCount();
+    }
     std::string itemsJson() const;
+    std::string recentConfirmedJson() const;
 
 private:
     InventoryItem* findItem(const std::string& category);
     const InventoryItem* findItem(const std::string& category) const;
     void touchItem(const std::string& category, int delta, int64_t timestamp_ms,
-                   std::vector<ItemCountDelta>& inventory_delta_out, float confidence_after);
+                   std::vector<ItemCountDelta>& inventory_delta_out, float confidence_after,
+                   const char* source);
+    void pushRecentConfirmed(const ConfirmedInfo& confirmed, int64_t timestamp_ms, int session_id);
     void confirmPendingFromObservation(const std::map<std::string, int>& prev_counts,
                                        const std::map<std::string, int>& observed,
                                        int64_t timestamp_ms, ClosedBaselineResult& out);
@@ -71,6 +94,8 @@ private:
     std::vector<PendingAction> pending_actions_;
     std::vector<ItemDetection> last_closed_baseline_;
     std::map<std::string, int> new_class_seen_streak_;
+    std::vector<ConfirmedEventSummary> recent_confirmed_;
+    static constexpr size_t kMaxRecentConfirmed = 12;
 };
 
 }  // namespace fridge

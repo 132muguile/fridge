@@ -1,0 +1,7 @@
+{
+  "items": [
+    {"class":"drinks","category":"drinks","name":"drinks","quantity":0,"confidence":0.9,"missing_streak":0,"last_seen_closed_scan":1263023,"updated_at":1263023,"source":"vision_confirmed"}
+  ],
+  "pending_review_count":0,
+  "pending_action_count":0
+}

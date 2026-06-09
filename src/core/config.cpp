@@ -1,4 +1,5 @@
 #include "fridge/core/config.hpp"
+#include "fridge/core/detect_quality.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -292,6 +293,10 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "item_diff_use_iou") parseBool(val, out.item_diff_use_iou);
             else if (key == "item_diff_iou_thresh") out.item_diff_iou_thresh = std::stof(val);
             else if (key == "inventory_json_path") out.inventory_json_path = val;
+            else if (key == "review_queue_path") out.review_queue_path = val;
+            else if (key == "session_replay_dir") out.session_replay_dir = val;
+            else if (key == "inventory_low_conf_threshold")
+                out.inventory_low_conf_threshold = std::stof(val);
             else if (key == "inventory_reconcile_on_closed_scan")
                 parseBool(val, out.inventory_reconcile_on_closed_scan);
             else if (key == "inventory_door_diff_update")
@@ -333,6 +338,10 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "item_draw_min_score") out.item_draw_min_score = std::stof(val);
             else if (key == "item_log_interval_ms") out.item_log_interval_ms = std::stoi(val);
             else if (key == "draw_item_boxes") parseBool(val, out.draw_item_boxes);
+            else if (key == "fusion_confirm_threshold") out.fusion_confirm_threshold = std::stof(val);
+            else if (key == "fusion_review_threshold") out.fusion_review_threshold = std::stof(val);
+            else if (key == "item_snapshot_aggregate_frames")
+                out.item_snapshot_aggregate_frames = std::stoi(val);
         } catch (const std::exception& e) {
             std::cerr << "[config] ignore invalid key=" << key << " val=" << val
                       << " err=" << e.what() << "\n";
@@ -342,9 +351,118 @@ bool loadConfig(const std::string& path, AppConfig& out) {
     return true;
 }
 
+namespace {
+
+std::string siblingConfigPath(const std::string& main_path, const char* name) {
+    const auto slash = main_path.find_last_of('/');
+    if (slash == std::string::npos) {
+        return name;
+    }
+    return main_path.substr(0, slash + 1) + name;
+}
+
+void logRoiRange(const char* label, float x_min, float x_max, float y_min, float y_max) {
+    std::cout << "    " << label << " x=[" << x_min << "," << x_max << "] y=[" << y_min << ","
+              << y_max << "]\n";
+}
+
+}  // namespace
+
+void finalizeAppConfig(AppConfig& cfg) {
+    if (!cfg.detect_quality_preset.empty()) {
+        applyDetectQualityPreset(cfg, cfg.detect_quality_preset);
+    }
+
+    cfg.roi_inner_x_min = cfg.detect_roi_x_min;
+    cfg.roi_inner_x_max = cfg.detect_roi_x_max;
+    cfg.roi_inner_y_min = cfg.detect_roi_y_min;
+    cfg.roi_inner_y_max = cfg.detect_roi_y_max;
+
+    if (cfg.camera_id >= 0) {
+        cfg.camera_index = cfg.camera_id;
+    }
+    if (cfg.infer_stride_active <= 0) {
+        cfg.infer_stride_active = cfg.infer_stride;
+    }
+    if (cfg.fsm_dwell_inside_frames <= 0 && cfg.dwell_frames > 0) {
+        cfg.fsm_dwell_inside_frames = cfg.dwell_frames;
+    }
+    if (cfg.item_closed_infer_stride <= 0) {
+        cfg.item_closed_infer_stride = cfg.item_infer_stride;
+    }
+    if (cfg.rknn_input_debug_path.empty()) {
+        cfg.rknn_input_debug_interval = 0;
+    }
+    if (cfg.box_max_area_ratio > cfg.yolo_max_area_ratio) {
+        cfg.box_max_area_ratio = cfg.yolo_max_area_ratio;
+    }
+}
+
+bool loadAppConfig(const std::string& path, AppConfig& out) {
+    out = AppConfig{};
+    if (!loadConfig(path, out)) {
+        return false;
+    }
+
+    const std::string local_path = siblingConfigPath(path, "local.json");
+    std::ifstream local_in(local_path);
+    if (local_in) {
+        loadConfig(local_path, out);
+        std::cout << "[config] overlay " << local_path << "\n";
+    }
+
+    finalizeAppConfig(out);
+    return true;
+}
+
 void logLoadedConfig(const std::string& path, const AppConfig& cfg) {
-    std::cout << "[config] " << path << " log="
-              << (cfg.log_quiet && !cfg.post_log_verbose ? "events-only" : "verbose") << "\n";
+    const char* log_mode =
+        (cfg.log_quiet && !cfg.post_log_verbose) ? "events-only" : "verbose";
+    std::cout << "[config] " << path << " log=" << log_mode << "\n";
+    std::cout << "  models: hand=" << cfg.model_path << " item=" << cfg.item_model_path << "\n";
+    std::cout << "  quality: preset=" << cfg.detect_quality_preset
+              << " hand_w=" << cfg.detect_max_width << " item_w=" << cfg.item_detect_max_width
+              << " conf=" << cfg.conf_threshold << " item_conf=" << cfg.item_conf_threshold
+              << "\n";
+    std::cout << "  camera: " << cfg.camera_device << " " << cfg.capture_width << "x"
+              << cfg.capture_height << "@" << cfg.capture_fps << "\n";
+    std::cout << "  stream: "
+              << (cfg.stream_enabled ? "on" : "off");
+    if (cfg.stream_enabled) {
+        std::cout << " bind=" << cfg.stream_bind_host << ":" << cfg.stream_http_port << " "
+                  << cfg.stream_width << "x" << cfg.stream_height;
+    }
+    std::cout << " window=" << (cfg.show_window ? "on" : "off") << "\n";
+    std::cout << "  door: "
+              << (cfg.door_sensor_enabled ? "gpio" : "off");
+    if (cfg.door_sensor_enabled) {
+        std::cout << " chip=" << cfg.door_gpio_chip << " line=" << cfg.door_gpio_line
+                  << " gate_infer=" << (cfg.door_gate_infer ? "yes" : "no");
+    }
+    std::cout << "\n";
+    std::cout << "  session: bootstrap=" << (cfg.session_bootstrap_enabled ? "on" : "off")
+              << " timed_scan=" << (cfg.item_timed_scan_enabled ? "on" : "off")
+              << " closed_monitor=" << (cfg.item_continuous_scan_enabled ? "on" : "off")
+              << " closed_stride=" << cfg.item_closed_infer_stride << "\n";
+    std::cout << "  roi:\n";
+    logRoiRange("detect", cfg.detect_roi_x_min, cfg.detect_roi_x_max, cfg.detect_roi_y_min,
+                cfg.detect_roi_y_max);
+    logRoiRange("boundary", cfg.entry_boundary_x_min, cfg.entry_boundary_x_max,
+                cfg.entry_boundary_y_min, cfg.entry_boundary_y_max);
+    logRoiRange("inside", cfg.inside_roi_x_min, cfg.inside_roi_x_max, cfg.inside_roi_y_min,
+                cfg.inside_roi_y_max);
+    logRoiRange("item", cfg.item_roi_x_min, cfg.item_roi_x_max, cfg.item_roi_y_min,
+                cfg.item_roi_y_max);
+    logRoiRange("inventory", cfg.inventory_roi_x_min, cfg.inventory_roi_x_max,
+                cfg.inventory_roi_y_min, cfg.inventory_roi_y_max);
+    std::cout << "  items: tile=" << (cfg.item_tile_enabled ? "on" : "off")
+              << " draw_boxes=" << (cfg.draw_item_boxes ? "on" : "off")
+              << " draw_min=" << cfg.item_draw_min_score << "\n";
+    std::cout << "  fsm: rknn_confirm=" << (cfg.fsm_require_rknn_confirm ? "on" : "off")
+              << " spawn_min=" << cfg.track_spawn_min_score << "\n";
+    if (!cfg.event_jsonl_path.empty()) {
+        std::cout << "  events: " << cfg.event_jsonl_path << "\n";
+    }
 }
 
 }  // namespace fridge
