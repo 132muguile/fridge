@@ -10,6 +10,7 @@
 #include "fridge/core/config.hpp"
 #include "fridge/core/types.hpp"
 #include "fridge/runtime/i_infer_engine.hpp"
+#include "fridge/runtime/infer_pipeline_benchmark.hpp"
 #include "fridge/runtime/rknn_preprocess.hpp"
 #include "fridge/vision/hand_detect_result.hpp"
 #include "fridge/vision/yolo_v8_decoder.hpp"
@@ -28,7 +29,8 @@ public:
     bool preprocessFrame(const cv::Mat& bgr, RknnPreprocessResult& prep, LetterboxMeta& letterbox);
     /** Enqueue NPU without blocking caller. */
     std::future<bool> runNpuAsync(const RknnPreprocessResult& prep, const LetterboxMeta& letterbox,
-                                  InferOutput& output);
+                                  InferOutput& output,
+                                  const std::shared_ptr<InferStageTimings>& timings = nullptr);
     /** Decode/NMS (may run on PostprocessExecutor). */
     HandDetectResult decodeOutput(InferOutput output, int cols, int rows);
 

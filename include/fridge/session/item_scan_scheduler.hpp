@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fridge/core/config.hpp"
+#include "fridge/inventory/item_scan_aggregate.hpp"
 #include "fridge/session/session_types.hpp"
 
 #include <cstdint>
@@ -33,6 +34,11 @@ public:
     const std::vector<ItemDetection>& closedBaseline() const { return closed_baseline_; }
     const std::vector<ItemDetection>& openSnapshot() const { return open_snapshot_; }
 
+    bool hasClosedBaseline() const { return closed_baseline_valid_; }
+    int64_t closedBaselineTimestampMs() const { return closed_baseline_ts_ms_; }
+    int closedBaselineFrameCount() const { return closed_baseline_frame_count_; }
+    int64_t closedBaselineAgeMs(int64_t timestamp_ms) const;
+
 private:
     enum class Phase {
         Idle = 0,
@@ -46,8 +52,13 @@ private:
     int64_t scan_until_ms_ = 0;
     bool closed_baseline_ready_ = false;
     bool open_snapshot_ready_ = false;
+    bool closed_baseline_valid_ = false;
+    int64_t closed_baseline_ts_ms_ = 0;
+    int closed_baseline_frame_count_ = 0;
     std::vector<ItemDetection> closed_baseline_;
     std::vector<ItemDetection> open_snapshot_;
+    ItemScanWindowBuffer closed_buffer_;
+    ItemScanWindowBuffer open_buffer_;
 };
 
 }  // namespace fridge

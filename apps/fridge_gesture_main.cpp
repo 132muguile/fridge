@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
         cfg.infer_submit_log = false;
     }
 
-    std::cerr << "[fridge_gesture] build=fridge-gesture-inventory-closure-v1"
+    std::cerr << "[fridge_gesture] build=fridge-gesture-fusion-tier-v1"
               << " log=" << (cfg.log_quiet && !cfg.post_log_verbose ? "events-only" : "verbose")
               << " config=" << config_path << "\n";
 

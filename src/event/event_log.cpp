@@ -1,5 +1,6 @@
 #include "fridge/event/event_log.hpp"
 
+#include "fridge/session/baseline_trust.hpp"
 #include "fridge/session/interaction_types.hpp"
 #include "fridge/session/object_interaction_tracker.hpp"
 
@@ -37,6 +38,16 @@ void appendDeltaArray(std::ostringstream& os, const std::vector<ItemCountDelta>&
         os << "{\"class\":\"" << deltas[i].class_name << "\",\"delta\":" << deltas[i].delta << "}";
     }
     os << "]";
+}
+
+void appendBaselineMeta(std::ostringstream& os, const char* key, const BaselineMeta& m) {
+    os << ",\"" << key << "\":{\"observed\":" << (m.observed ? "true" : "false")
+       << ",\"stable\":" << (m.stable ? "true" : "false") << ",\"inventory_safe\":"
+       << (m.inventory_safe ? "true" : "false") << ",\"manual_verified\":"
+       << (m.manual_verified ? "true" : "false") << ",\"quality_score\":" << m.quality_score
+       << ",\"max_score\":" << m.max_score << ",\"frame_count\":" << m.frame_count
+       << ",\"item_count\":" << m.item_count << ",\"age_ms\":" << m.age_ms << ",\"source\":\""
+       << m.source << "\"}";
 }
 
 }  // namespace
@@ -90,6 +101,8 @@ std::string interactionRecordToJsonl(const InteractionRecord& r) {
     appendItemsArray(os, r.before_items);
     os << ",\"after_items\":";
     appendItemsArray(os, r.after_items);
+    os << ",\"during_items\":";
+    appendItemsArray(os, r.during_items);
     os << ",\"item_delta\":";
     appendDeltaArray(os, r.item_delta);
     os << ",\"confirmed_event\":";
@@ -102,6 +115,14 @@ std::string interactionRecordToJsonl(const InteractionRecord& r) {
     }
     os << ",\"inventory_delta\":";
     appendDeltaArray(os, r.inventory_delta);
+    if (!r.fusion_decision_tier.empty()) {
+        os << ",\"decision_tier\":\"" << r.fusion_decision_tier << "\"";
+    }
+    if (!r.fusion_review_reason.empty()) {
+        os << ",\"review_reason\":\"" << r.fusion_review_reason << "\"";
+    }
+    appendBaselineMeta(os, "before_baseline", r.before_baseline);
+    appendBaselineMeta(os, "after_baseline", r.after_baseline);
 
     if (r.active_hand_id >= 0) {
         os << ",\"active_hand_id\":" << r.active_hand_id;

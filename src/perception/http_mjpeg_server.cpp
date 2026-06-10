@@ -245,8 +245,18 @@ void HttpMjpegServer::pushEventJson(const std::string& json_object) {
     if (json_object.empty()) {
         return;
     }
+    const auto now = std::chrono::system_clock::now();
+    const int64_t wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                now.time_since_epoch())
+                                .count();
+    std::string stored = json_object;
+    if (stored.find("\"wall_ts\"") == std::string::npos && !stored.empty() &&
+        stored.back() == '}') {
+        stored.pop_back();
+        stored += ",\"wall_ts\":" + std::to_string(wall_ms) + "}";
+    }
     std::lock_guard<std::mutex> lock(events_mutex_);
-    event_log_.push_back(json_object);
+    event_log_.push_back(std::move(stored));
     while (event_log_.size() > kMaxEventLog) {
         event_log_.pop_front();
     }
@@ -502,7 +512,7 @@ body.sidebar-hidden aside{display:none}
   <div class="review-bar-meta" id="reviewBarMeta">—</div>
   <div class="review-btns" id="reviewBarBtns"></div>
 </div>
-<footer>UI review-v2 · 视频 <code>/stream</code> · 复核 <code>POST /api/review?id=0&amp;action=confirm</code> · 请强制刷新 Ctrl+F5</footer>
+<footer>UI review-v3 · 视频 <code>/stream</code> · 请强制刷新 Ctrl+F5</footer>
 <script>
 (function(){
   const stream=document.getElementById('stream');
@@ -521,6 +531,13 @@ body.sidebar-hidden aside{display:none}
     put_in_confirmed:'放入确认',take_out_confirmed:'取出确认',
     put_in_pending:'放入待关门确认',take_out_pending:'取出待关门确认',
     organize_confirmed:'整理确认',needs_review:'待复核',
+    baseline_initialized:'基线建立',no_change:'无变化',scan_empty:'扫描为空',
+    scan_uncertain:'扫描不确定',
+    manual_confirmed:'人工确认',manual_corrected:'人工修正',manual_rejected:'人工驳回',
+    before_baseline_invalid:'before 基线无效',
+    before_baseline_unstable:'before 基线不稳定',after_baseline_unstable:'after 基线不稳定',
+    baseline_not_inventory_safe:'基线未达库存安全',baseline_unstable:'基线不稳定',
+    closed_monitor_sync:'关门监视同步',inventory_sync:'库存同步',
     put_in:'放入',take_out:'取出',organize:'整理',pass_through:'穿过'
   };
   const fsmLabels={idle:'空闲',inside:'手在区内',left:'刚离开',item_scan:'物品识别中'};
@@ -559,7 +576,30 @@ body.sidebar-hidden aside{display:none}
     btnWide.textContent=document.body.classList.contains('sidebar-hidden')?'显示侧栏':'隐藏侧栏';
   };
 
+  function fmtTs(ms){
+    if(!ms&&ms!==0) return '';
+    if(ms>1e12) return new Date(ms).toLocaleString();
+    const s=Math.floor(ms/1000);
+    const h=Math.floor(s/3600), m=Math.floor((s%3600)/60), sec=s%60;
+    const pad=function(n){return n<10?'0'+n:String(n);};
+    return (h?h+':':'')+pad(m)+':'+pad(sec)+' (运行)';
+  }
+
+  function eventTs(e){
+    return e.wall_ts||e.ts||0;
+  }
+
   function fmtEvent(e){
+    if(e.record_type==='manual_review'){
+      const act=e.action||'manual_review';
+      const applied=e.applied||{};
+      const tag=labels[act]||act;
+      let detail='';
+      if(applied.class) detail+=' · '+applied.class;
+      if(applied.quantity) detail+=' ×'+applied.quantity;
+      return '<div class="event-item gesture"><span class="tag">'+tag+'</span>'+detail+
+        '<div class="ts">'+fmtTs(eventTs(e))+'</div></div>';
+    }
     const type=e.type||'';
     const g=e.gesture||'';
     if(type==='item_snapshot'){
@@ -568,7 +608,7 @@ body.sidebar-hidden aside{display:none}
       const tag=e.tag?(' · '+e.tag):'';
       return '<div class="event-item gesture"><span class="tag">物品识别'+tag+'</span>'
         +(items.length?(' ×'+items.length+' '+names):' (无)')
-        +'<div class="ts">'+(e.ts?new Date(e.ts).toLocaleTimeString():'')+'</div></div>';
+        +'<div class="ts">'+(e.ts?fmtTs(eventTs(e)):'')+'</div></div>';
     }
     let tag=labels[type]||type;
     if(g) tag+=(tag?' · ':'')+(labels[g]||g);
@@ -576,7 +616,7 @@ body.sidebar-hidden aside{display:none}
     if(type.indexOf('enter')>=0) cls+=' enter';
     else if(type.indexOf('leave')>=0) cls+=' leave';
     else if(g) cls+=' gesture';
-    const ts=e.ts?new Date(e.ts).toLocaleTimeString():'';
+    const ts=fmtTs(eventTs(e));
     const id=e.track_id!=null?' #'+e.track_id:'';
     const conf=e.conf!=null&&e.conf<1?' conf='+e.conf.toFixed(2):'';
     return '<div class="'+cls+'"><span class="tag">'+tag+'</span>'+id+conf+
@@ -584,6 +624,7 @@ body.sidebar-hidden aside{display:none}
   }
 
   function fmtInteraction(e){
+    if(e.record_type==='manual_review') return fmtEvent(e);
     if(!e.confirmed_event&&!e.item_delta) return fmtEvent(e);
     const ce=e.confirmed_event||{};
     const tag=labels[ce.type]||ce.type||'interaction';
@@ -595,7 +636,7 @@ body.sidebar-hidden aside{display:none}
       detail+=' · Δ '+e.item_delta.map(function(d){return d.class+(d.delta>0?('+'+d.delta):d.delta);}).join(', ');
     }
     return '<div class="event-item gesture"><span class="tag">'+tag+'</span>'+detail+
-      '<div class="ts">'+(e.ts?new Date(e.ts).toLocaleTimeString():'')+'</div></div>';
+      '<div class="ts">'+fmtTs(eventTs(e))+'</div></div>';
   }
 
   function escHtml(s){
@@ -633,10 +674,14 @@ body.sidebar-hidden aside{display:none}
     needs_review:'需复核',low_confidence_confirmed:'低置信确认',
     multi_item_delta:'多物品变化',empty_before_or_after:'快照为空',
     item_delta_without_candidate:'无手势有变化',inventory_negative:'库存将变负',
-    class_conflict_take_vs_add:'取出/增加冲突',class_conflict_put_vs_remove:'放入/减少冲突'
+    class_conflict_take_vs_add:'取出/增加冲突',class_conflict_put_vs_remove:'放入/减少冲突',
+    weak_items_only_evidence:'仅弱检测证据',low_item_detection_quality:'检测质量不足',
+    baseline_not_inventory_safe:'基线未达库存安全',before_baseline_unstable:'before 基线不稳定',
+    after_baseline_unstable:'after 基线不稳定',baseline_unstable:'基线不稳定'
   };
 
   let lastReviewJson='';
+  let lastEventsJson='';
 
   function reviewBtnHtml(id){
     return '<button type="button" class="confirm" data-action="confirm" data-id="'+id+'">✓ 确认</button>'
@@ -719,6 +764,8 @@ body.sidebar-hidden aside{display:none}
     let txt=tag;
     if(c.class) txt+=' · '+c.class;
     if(c.quantity) txt+=(c.type&&c.type.indexOf('take')>=0?' -':' +')+c.quantity;
+    const ts=c.wall_ts||c.ts;
+    if(ts) txt+=' · '+fmtTs(ts);
     el.querySelector('span').textContent=txt;
   }
 
@@ -873,7 +920,7 @@ body.sidebar-hidden aside{display:none}
         return;
       }
       log.innerHTML=list.slice().reverse().map(function(e){
-        return e.confirmed_event||e.item_delta?fmtInteraction(e):fmtEvent(e);
+        return (e.confirmed_event||e.item_delta||e.record_type==='event_fusion')?fmtInteraction(e):fmtEvent(e);
       }).join('');
     }catch(e){}
   }

@@ -3,6 +3,7 @@
 #include "fridge/core/config.hpp"
 #include "fridge/session/session_types.hpp"
 
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -36,6 +37,9 @@ public:
 
     std::optional<SessionEvent> consumePendingEvent();
 
+    bool hasPendingEvents() const { return !pending_events_.empty(); }
+    bool sessionActive() const { return session_active_; }
+
     const std::vector<ItemDetection>& lastItemDetections() const { return last_items_; }
     void setLastItemDetections(std::vector<ItemDetection> items);
 
@@ -45,6 +49,9 @@ private:
     void beginItemScanAfterClose();
     void finishItemScanOnDoorOpen();
     void updateGate(DoorState door);
+    bool shouldMergeSession(int64_t timestamp_ms) const;
+    void startSession(int64_t timestamp_ms, const std::string& reason, bool increment_id);
+    void finishSession(int64_t timestamp_ms, SessionEventType end_type, const std::string& reason);
 
     AppConfig cfg_;
     SessionBootstrapPhase phase_ = SessionBootstrapPhase::BootIdle;
@@ -58,7 +65,12 @@ private:
 
     bool bootstrap_complete_ = false;
 
-    std::optional<SessionEvent> pending_;
+    bool session_active_ = false;
+    int64_t session_open_ts_ms_ = 0;
+    bool last_close_was_cancel_ = false;
+    int64_t last_door_close_ts_ms_ = 0;
+
+    std::deque<SessionEvent> pending_events_;
     std::vector<ItemDetection> last_items_;
 };
 

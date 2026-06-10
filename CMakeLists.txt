@@ -24,6 +24,8 @@ add_library(fridge_runtime
     src/runtime/rknn/rknn_model.cpp
     src/runtime/rknn/rknn_engine.cpp
     src/runtime/npu_executor.cpp
+    src/runtime/infer_pipeline_benchmark.cpp
+    src/runtime/preprocess_buffer_pool.cpp
     src/runtime/postprocess_executor.cpp
     src/runtime/preprocess_executor.cpp
     src/runtime/rga_preprocess.cpp
@@ -103,6 +105,7 @@ target_link_libraries(fridge_gesture_logic PUBLIC fridge_core ${FRIDGE_OPENCV_CO
 add_library(fridge_inventory
     src/inventory/inventory_store.cpp
     src/inventory/item_diff.cpp
+    src/inventory/item_scan_aggregate.cpp
     src/inventory/review_queue.cpp
     src/inventory/inventory_review.cpp
     src/inventory/manual_review.cpp
@@ -116,13 +119,16 @@ add_library(fridge_session
     src/session/hand_held_sampler.cpp
     src/session/object_interaction_tracker.cpp
     src/session/session_controller.cpp
+    src/session/baseline_trust.cpp
     src/session/event_fusion.cpp
     src/session/session_event_fusion.cpp
     src/session/interaction_orchestrator.cpp
+    src/session/interaction_evidence_buffer.cpp
     src/session/item_scan_scheduler.cpp
 )
-target_include_directories(fridge_session PUBLIC ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(fridge_session PUBLIC fridge_core fridge_inventory fridge_gesture_logic)
+target_include_directories(fridge_session PUBLIC ${CMAKE_SOURCE_DIR}/include ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(fridge_session PUBLIC fridge_core fridge_inventory fridge_gesture_logic
+    ${FRIDGE_OPENCV_CORE_LIBS})
 
 add_library(fridge_event
     src/event/event_gate.cpp

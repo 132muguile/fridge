@@ -40,6 +40,11 @@ void NpuExecutor::stop() {
     std::cout << "[NpuExecutor] NPU worker stopped\n";
 }
 
+void NpuExecutor::clearItemQueue() {
+    std::lock_guard<std::mutex> lock(queue_mu_);
+    item_queue_.clear();
+}
+
 void NpuExecutor::completeJob(const std::shared_ptr<Job>& job, bool ok) {
     if (!job) {
         return;
@@ -122,7 +127,8 @@ std::future<bool> NpuExecutor::submitAsync(rknn_context ctx,
                                              const OutputTensorDesc& out_desc,
                                              const LetterboxMeta& letterbox,
                                              InferOutput& output,
-                                             Priority priority) {
+                                             Priority priority,
+                                             const std::shared_ptr<InferStageTimings>& timings) {
     std::promise<bool> broken;
     broken.set_value(false);
     if (!running_ || ctx == 0 || prep.nhwc.empty()) {
@@ -139,12 +145,15 @@ std::future<bool> NpuExecutor::submitAsync(rknn_context ctx,
     job->letterbox = letterbox;
     job->output = &output;
     job->priority = priority;
+    job->timings = timings;
+    job->enqueued_at = std::chrono::steady_clock::now();
     job->async_promise = std::make_shared<std::promise<bool>>();
     std::future<bool> fut = job->async_promise->get_future();
 
     {
         std::lock_guard<std::mutex> lock(queue_mu_);
         if (priority == Priority::Hand) {
+            item_queue_.clear();
             hand_queue_.push_back(job);
         } else {
             item_queue_.push_back(job);
@@ -176,6 +185,7 @@ bool NpuExecutor::run(rknn_context ctx,
     job->letterbox = letterbox;
     job->output = &output;
     job->priority = priority;
+    job->enqueued_at = std::chrono::steady_clock::now();
 
     std::mutex done_mu;
     std::condition_variable done_cv;
@@ -187,6 +197,7 @@ bool NpuExecutor::run(rknn_context ctx,
     {
         std::lock_guard<std::mutex> lock(queue_mu_);
         if (priority == Priority::Hand) {
+            item_queue_.clear();
             hand_queue_.push_back(job);
         } else {
             item_queue_.push_back(job);
@@ -230,7 +241,16 @@ void NpuExecutor::workerLoop() {
         if (!job) {
             continue;
         }
+
+        const auto npu_start = std::chrono::steady_clock::now();
+        if (job->timings) {
+            job->timings->npu_queue_wait_ms =
+                inferElapsedMs(job->enqueued_at, npu_start);
+        }
         const bool ok = executeRknn(job);
+        if (job->timings) {
+            job->timings->npu_ms = inferElapsedMs(npu_start, std::chrono::steady_clock::now());
+        }
         completeJob(job, ok);
     }
 }

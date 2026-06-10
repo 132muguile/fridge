@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "fridge/runtime/rga_preprocess.hpp"
+#include "fridge/runtime/preprocess_executor.hpp"
 #include "fridge/vision/debug_image_save.hpp"
 
 namespace fridge {
@@ -24,7 +25,16 @@ bool RknnEngine::init() {
     if (cfg_.rknn_rga_preprocess) {
         rgaPreprocessAvailable();
     }
-    return model_->initContext();
+    if (!model_->initContext()) {
+        return false;
+    }
+    if (cfg_.rknn_rga_preprocess && rgaPreprocessAvailable()) {
+        const InputShape in = model_->inputShape();
+        if (in.width > 0 && in.height > 0) {
+            PreprocessExecutor::instance().bufferPool().warmupLetterbox(in.width, in.height);
+        }
+    }
+    return true;
 }
 
 InputShape RknnEngine::inputShape() const { return model_->inputShape(); }
@@ -68,7 +78,8 @@ bool RknnEngine::preprocess(const cv::Mat& bgr, RknnPreprocessResult& prep,
     bool ok = false;
     if (cfg_.rknn_letterbox) {
         ok = preprocessLetterboxBgr(bgr, in.width, in.height, cfg_.rknn_input_rgb, kYoloLetterboxGray,
-                                    prefer_rga, prep.nhwc, letterbox);
+                                    prefer_rga, prep.nhwc, letterbox,
+                                    &PreprocessExecutor::instance().bufferPool());
     } else {
         letterbox = {};
         letterbox.source_w = bgr.cols;
@@ -129,7 +140,8 @@ bool RknnEngine::runNpu(const RknnPreprocessResult& prep, const LetterboxMeta& l
 }
 
 std::future<bool> RknnEngine::runNpuAsync(const RknnPreprocessResult& prep,
-                                          const LetterboxMeta& letterbox, InferOutput& output) {
+                                          const LetterboxMeta& letterbox, InferOutput& output,
+                                          const std::shared_ptr<InferStageTimings>& timings) {
     std::promise<bool> broken;
     broken.set_value(false);
     if (!model_->ready() || prep.nhwc.empty()) {
@@ -144,7 +156,7 @@ std::future<bool> RknnEngine::runNpuAsync(const RknnPreprocessResult& prep,
 
     const OutputTensorDesc out_desc = model_->outputTensorDesc();
     return NpuExecutor::instance().submitAsync(model_->context(), prep, in, yolo, out_desc,
-                                             letterbox, output, npu_priority_);
+                                             letterbox, output, npu_priority_, timings);
 }
 
 bool RknnEngine::run(const cv::Mat& bgr, InferOutput& output) {

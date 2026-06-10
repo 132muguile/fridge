@@ -27,7 +27,8 @@ inline const char* doorStateName(DoorState s) {
 enum class SessionEventType {
     None = 0,
     SessionStart,
-    SessionEnd
+    SessionEnd,
+    SessionCancel
 };
 
 inline const char* sessionEventTypeName(SessionEventType t) {
@@ -36,6 +37,8 @@ inline const char* sessionEventTypeName(SessionEventType t) {
             return "session_start";
         case SessionEventType::SessionEnd:
             return "session_end";
+        case SessionEventType::SessionCancel:
+            return "session_cancel";
         default:
             return "none";
     }

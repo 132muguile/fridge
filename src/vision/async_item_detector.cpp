@@ -1,5 +1,6 @@
 #include "fridge/vision/async_item_detector.hpp"
 
+#include "fridge/runtime/infer_pipeline_benchmark.hpp"
 #include "fridge/runtime/postprocess_executor.hpp"
 #include "fridge/runtime/preprocess_executor.hpp"
 #include "fridge/core/thread_utils.hpp"
@@ -197,37 +198,65 @@ void AsyncItemDetector::runSingleFrameJob(cv::Mat frame, bool is_snapshot,
 
     ItemDetector* det = detector_.get();
     const uint64_t job_seq = ++decode_job_seq_;
+    const auto pipeline_start = InferStageTimings::Clock::now();
+    const bool bench = cfg_.infer_pipeline_benchmark_enabled;
+    const char* bench_stream = is_snapshot ? "item" : "item";
 
     PreprocessExecutor::instance().submit(
         is_snapshot ? PreprocessExecutor::Priority::Hand : PreprocessExecutor::Priority::Item,
         [this, det, frame = std::move(frame), prep, is_snapshot, snapshot_tag, snapshot_session_id,
-         job_seq]() mutable {
+         job_seq, pipeline_start, bench, bench_stream]() mutable {
             if (!PostprocessExecutor::instance().isRunning()) {
                 return;
             }
 
+            auto timings = std::make_shared<InferStageTimings>();
+            timings->pipeline_start = pipeline_start;
+            timings->preprocess_start = InferStageTimings::Clock::now();
+            timings->preprocess_queue_wait_ms =
+                inferElapsedMs(pipeline_start, timings->preprocess_start);
+
+            const auto pre_begin = timings->preprocess_start;
             RknnPreprocessResult rknn_prep;
             LetterboxMeta letterbox;
             if (!det->preprocessFrame(frame, rknn_prep, letterbox)) {
                 return;
             }
+            timings->preprocess_ms = inferElapsedMs(pre_begin, InferStageTimings::Clock::now());
 
             auto output = std::make_shared<InferOutput>();
+            timings->npu_submit = InferStageTimings::Clock::now();
             auto npu_future = std::make_shared<std::future<bool>>(
-                det->runNpuAsync(rknn_prep, letterbox, *output));
+                det->runNpuAsync(rknn_prep, letterbox, *output, bench ? timings : nullptr));
             const int cols = frame.cols;
             const int rows = frame.rows;
 
             infer_count_.fetch_add(1);
+            timings->postprocess_submit = InferStageTimings::Clock::now();
 
             PostprocessExecutor::instance().submit(
                 [this, det, output, npu_future, prep, cols, rows, is_snapshot, snapshot_tag,
-                 snapshot_session_id, job_seq]() mutable {
+                 snapshot_session_id, job_seq, timings, bench, bench_stream]() mutable {
+                    timings->postprocess_start = InferStageTimings::Clock::now();
+                    timings->postprocess_queue_wait_ms =
+                        inferElapsedMs(timings->postprocess_submit, timings->postprocess_start);
+
                     if (!npu_future->valid() || !npu_future->get()) {
                         return;
                     }
+
+                    const auto decode_begin = InferStageTimings::Clock::now();
                     const auto items = det->decodeOutput(std::move(*output), cols, rows, true);
                     const float max_score = det->lastMaxScore();
+                    timings->postprocess_ms =
+                        inferElapsedMs(decode_begin, InferStageTimings::Clock::now());
+                    timings->total_ms =
+                        inferElapsedMs(timings->pipeline_start, InferStageTimings::Clock::now());
+
+                    if (bench) {
+                        InferPipelineBenchmark::instance().record(bench_stream, *timings);
+                    }
+
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (is_snapshot) {
                         if (job_seq < published_snapshot_decode_seq_) {

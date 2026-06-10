@@ -9,6 +9,8 @@
 
 namespace fridge {
 
+class PreprocessBufferPool;
+
 /** True after a successful probe (or prior successful preprocess). */
 bool rgaPreprocessAvailable();
 
@@ -23,7 +25,8 @@ bool preprocessLetterboxBgr(const cv::Mat& bgr,
                             int pad_gray,
                             bool prefer_rga,
                             std::vector<uint8_t>& out_nhwc,
-                            LetterboxMeta& letterbox);
+                            LetterboxMeta& letterbox,
+                            PreprocessBufferPool* buffer_pool = nullptr);
 
 /** Stretch BGR to model size (no letterbox padding). */
 bool preprocessStretchBgr(const cv::Mat& bgr,

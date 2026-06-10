@@ -11,6 +11,8 @@ public:
 
     bool acceptLifecycle(InteractionLifecycle lifecycle, int track_id, int64_t timestamp_ms);
     bool accept(const GestureResult& gesture, int64_t timestamp_ms, bool hand_present);
+    /** Clear require_hand_leave wait when the active hand track is gone. */
+    void notifyHandPresence(bool hand_present);
     FridgeEvent consumePending();
 
 private:

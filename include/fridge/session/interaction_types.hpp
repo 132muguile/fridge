@@ -2,6 +2,7 @@
 
 #include "fridge/core/types.hpp"
 #include "fridge/inventory/item_diff.hpp"
+#include "fridge/session/baseline_trust.hpp"
 #include "fridge/session/hand_held_types.hpp"
 #include "fridge/session/object_interaction_tracker.hpp"
 #include "fridge/session/session_types.hpp"
@@ -43,11 +44,19 @@ struct InteractionRecord {
     std::optional<CandidateInfo> candidate;
     std::vector<ItemDetection> before_items;
     std::vector<ItemDetection> after_items;
+    std::vector<ItemDetection> during_items;
+    BaselineMeta before_baseline;
+    BaselineMeta after_baseline;
+    std::vector<ItemDetection> before_weak_items;
+    std::vector<ItemDetection> after_weak_items;
     std::vector<ItemCountDelta> item_delta;
     std::optional<HandHeldEvidence> hand_held;
     std::optional<ObjectTrajectoryEvidence> object_trajectory;
     std::optional<ConfirmedInfo> confirmed;
     std::vector<ItemCountDelta> inventory_delta;
+    /** auto_confirm | needs_review | ignore */
+    std::string fusion_decision_tier;
+    std::string fusion_review_reason;
 };
 
 struct InventoryItem {

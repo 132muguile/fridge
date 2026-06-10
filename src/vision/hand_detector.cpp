@@ -76,7 +76,8 @@ bool HandDetector::preprocessFrame(const cv::Mat& bgr, RknnPreprocessResult& pre
 }
 
 std::future<bool> HandDetector::runNpuAsync(const RknnPreprocessResult& prep,
-                                            const LetterboxMeta& letterbox, InferOutput& output) {
+                                            const LetterboxMeta& letterbox, InferOutput& output,
+                                            const std::shared_ptr<InferStageTimings>& timings) {
     std::promise<bool> broken;
     broken.set_value(false);
     if (!ready_) {
@@ -86,7 +87,7 @@ std::future<bool> HandDetector::runNpuAsync(const RknnPreprocessResult& prep,
     if (!eng) {
         return broken.get_future();
     }
-    return eng->runNpuAsync(prep, letterbox, output);
+    return eng->runNpuAsync(prep, letterbox, output, timings);
 }
 
 HandDetectResult HandDetector::decodeOutput(InferOutput output, int cols, int rows) {

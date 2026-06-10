@@ -71,6 +71,12 @@ bool EventGate::accept(const GestureResult& gesture, int64_t timestamp_ms, bool 
     return true;
 }
 
+void EventGate::notifyHandPresence(bool hand_present) {
+    if (waiting_hand_leave_ && !hand_present) {
+        waiting_hand_leave_ = false;
+    }
+}
+
 FridgeEvent EventGate::consumePending() {
     FridgeEvent e = pending_;
     pending_.type = FridgeEventType::None;

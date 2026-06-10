@@ -30,7 +30,7 @@
   "stream_http_port": 8080,
   "stream_width": 960,
   "stream_height": 540,
-  "stream_fps": 15,
+  "stream_fps": 20,
   "stream_jpeg_quality": 82,
   "stream_readable_hud": true,
 
@@ -62,12 +62,17 @@
   "door_gpio_line": 10,
   "door_gate_infer": true,
   "session_bootstrap_enabled": true,
+  "session_item_confirm_ms": 1500,
   "session_item_scan_delay_ms": 800,
+  "session_before_confirm_max_retries": 4,
+  "session_before_min_aggregate_frames": 2,
+  "session_min_open_duration_ms": 800,
+  "session_merge_window_ms": 1500,
   "session_hand_end_stable_ms": 1500,
 
   # --- 物品识别 ---
   "item_detector_enabled": true,
-  "item_conf_threshold": 0.15,
+  "item_conf_threshold": 0.10,
   "item_tile_enabled": false,
   "item_continuous_scan_enabled": false,
   "item_timed_scan_enabled": true,
@@ -75,18 +80,35 @@
   "item_closed_scan_duration_ms": 10000,
   "item_infer_during_hand_session": false,
   "item_diff_iou_thresh": 0.30,
+  "item_scan_cluster_min_hits": 2,
+  "item_scan_cluster_min_avg_conf": 0.22,
+  "item_scan_cluster_min_max_conf": 0.28,
   "item_closed_infer_stride": 2,
+  "item_hand_boost_infer_stride": 8,
+  "item_defer_during_hand_inside": true,
   "item_draw_min_score": 0.10,
   "draw_item_boxes": true,
   "item_snapshot_aggregate_frames": 3,
 
   # --- 事件融合（候选不直接改库存）---
   "fusion_confirm_threshold": 0.75,
+  "fusion_auto_confirm_threshold": 0.40,
+  "fusion_force_review_threshold": 0.20,
+  "fusion_item_quality_min_score": 0.10,
+  "item_strong_min_score": 0.40,
+  "item_weak_min_score": 0.20,
+  "fusion_item_only_auto_confirm_threshold": 0.40,
+  "baseline_stable_min_avg_conf": 0.22,
+  "baseline_stable_min_max_conf": 0.28,
+  "baseline_inventory_safe_min_items": 1,
+  "baseline_inventory_safe_min_avg_conf": 0.35,
+  "baseline_inventory_safe_min_max_conf": 0.40,
   "fusion_review_threshold": 0.45,
   "inventory_json_path": "data/inventory.json",
   "review_queue_path": "data/review_queue.jsonl",
   "session_replay_dir": "logs/sessions",
   "inventory_low_conf_threshold": 0.65,
+  "inventory_closed_scan_sync_qty": true,
 
   # --- 手势 FSM（防静态误检）---
   "fsm_require_rknn_confirm": true,
@@ -95,5 +117,13 @@
 
   # --- 日志 ---
   "log_quiet": true,
-  "event_jsonl_path": "logs/hand_events.jsonl"
+  "event_jsonl_path": "logs/hand_events.jsonl",
+  "infer_pipeline_benchmark_enabled": true,
+  "infer_pipeline_benchmark_log_interval_ms": 5000,
+  "infer_pipeline_benchmark_window": 32,
+
+  "interaction_evidence_enabled": true,
+  "interaction_evidence_cache_ms": 50,
+  "interaction_evidence_batch_infer_max": 5,
+  "interaction_evidence_post_leave_ms": 500
 }

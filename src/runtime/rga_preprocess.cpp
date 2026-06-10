@@ -1,5 +1,7 @@
 #include "fridge/runtime/rga_preprocess.hpp"
 
+#include "fridge/runtime/preprocess_buffer_pool.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -15,6 +17,13 @@ namespace {
 constexpr int kDefaultPadGray = 114;
 
 std::atomic<int> g_rga_probe_state{0};  // 0=unknown, 1=ok, -1=fail
+
+void assignNhwcBytes(std::vector<uint8_t>& out, const uint8_t* data, size_t nbytes) {
+    if (out.size() != nbytes) {
+        out.resize(nbytes);
+    }
+    std::memcpy(out.data(), data, nbytes);
+}
 
 bool probeRgaOnce() {
     int expected = 0;
@@ -52,6 +61,53 @@ bool probeRgaOnce() {
     return ok;
 }
 
+bool bindContinuousBgr(const cv::Mat& src_bgr, cv::Mat& continuous, RgaSrcImport& src_import) {
+    if (src_bgr.empty() || src_bgr.type() != CV_8UC3) {
+        return false;
+    }
+    continuous = src_bgr;
+    if (!continuous.isContinuous()) {
+        continuous = continuous.clone();
+    }
+    return src_import.bind(continuous.data, continuous.cols, continuous.rows, RK_FORMAT_BGR_888);
+}
+
+bool rgaImprocessToBuffer(RgaSrcImport& src_import,
+                          int src_w,
+                          int src_h,
+                          PreprocessRgaBuffer& dst,
+                          int dst_w,
+                          int dst_h,
+                          const im_rect& srect,
+                          const im_rect& drect) {
+    if (!src_import.valid() || !dst.valid() || srect.width <= 0 || srect.height <= 0 ||
+        drect.width <= 0 || drect.height <= 0) {
+        return false;
+    }
+
+    const rga_buffer_t src_buf = src_import.wrap(src_w, src_h, RK_FORMAT_BGR_888);
+    const rga_buffer_t dst_buf = dst.wrap();
+    const IM_STATUS check = imcheck(src_buf, dst_buf, srect, drect, IM_SYNC);
+    if (check != IM_STATUS_NOERROR) {
+        return false;
+    }
+
+    rga_buffer_t pat{};
+    im_rect prect{};
+    const IM_STATUS st =
+        improcess(src_buf, dst_buf, pat, srect, drect, prect, -1, nullptr, nullptr, IM_SYNC);
+    return st == IM_STATUS_SUCCESS;
+}
+
+bool rgaCvtBgrToRgb(PreprocessRgaBuffer& bgr, PreprocessRgaBuffer& rgb) {
+    if (!bgr.valid() || !rgb.valid() || bgr.width() != rgb.width() || bgr.height() != rgb.height()) {
+        return false;
+    }
+    const IM_STATUS st =
+        imcvtcolor(bgr.wrap(), rgb.wrap(), RK_FORMAT_BGR_888, RK_FORMAT_RGB_888);
+    return st == IM_STATUS_SUCCESS;
+}
+
 bool rgaImprocessBgr(const cv::Mat& src_bgr,
                      cv::Mat& dst_bgr,
                      int dst_w,
@@ -64,6 +120,7 @@ bool rgaImprocessBgr(const cv::Mat& src_bgr,
     if (srect.width <= 0 || srect.height <= 0 || drect.width <= 0 || drect.height <= 0) {
         return false;
     }
+
     cv::Mat src = src_bgr;
     if (!src.isContinuous()) {
         src = src.clone();
@@ -142,25 +199,18 @@ bool rgaResizeBgr(const cv::Mat& src_bgr, cv::Mat& dst_bgr, int dst_w, int dst_h
     return st == IM_STATUS_SUCCESS;
 }
 
-bool rgaLetterboxImpl(const cv::Mat& bgr,
-                      int dst_w,
-                      int dst_h,
-                      bool output_rgb,
-                      int pad_gray,
-                      std::vector<uint8_t>& out_nhwc,
-                      LetterboxMeta& letterbox) {
-    if (bgr.empty() || dst_w <= 0 || dst_h <= 0) {
-        return false;
-    }
-    cv::Mat src = bgr;
-    if (!src.isContinuous()) {
-        src = src.clone();
-    }
-
-    const float r = std::min(static_cast<float>(dst_w) / static_cast<float>(src.cols),
-                             static_cast<float>(dst_h) / static_cast<float>(src.rows));
-    const int new_w = std::max(1, static_cast<int>(std::round(src.cols * r)));
-    const int new_h = std::max(1, static_cast<int>(std::round(src.rows * r)));
+bool rgaLetterboxWithPool(const cv::Mat& bgr,
+                          int dst_w,
+                          int dst_h,
+                          bool output_rgb,
+                          int pad_gray,
+                          std::vector<uint8_t>& out_nhwc,
+                          LetterboxMeta& letterbox,
+                          PreprocessLetterboxSlot& slot) {
+    const float r = std::min(static_cast<float>(dst_w) / static_cast<float>(bgr.cols),
+                             static_cast<float>(dst_h) / static_cast<float>(bgr.rows));
+    const int new_w = std::max(1, static_cast<int>(std::round(bgr.cols * r)));
+    const int new_h = std::max(1, static_cast<int>(std::round(bgr.rows * r)));
     const int pad_x = (dst_w - new_w) / 2;
     const int pad_y = (dst_h - new_h) / 2;
 
@@ -169,8 +219,84 @@ bool rgaLetterboxImpl(const cv::Mat& bgr,
     letterbox.scale = r;
     letterbox.pad_x = pad_x;
     letterbox.pad_y = pad_y;
-    letterbox.source_w = src.cols;
-    letterbox.source_h = src.rows;
+    letterbox.source_w = bgr.cols;
+    letterbox.source_h = bgr.rows;
+
+    cv::Mat continuous;
+    RgaSrcImport src_import;
+    if (!bindContinuousBgr(bgr, continuous, src_import)) {
+        return false;
+    }
+
+    const uint8_t pad_byte = static_cast<uint8_t>(pad_gray);
+    std::fill(slot.canvas_bgr.data(), slot.canvas_bgr.data() + slot.canvas_bgr.byteSize(), pad_byte);
+
+    const im_rect srect{0, 0, continuous.cols, continuous.rows};
+    const im_rect drect{pad_x, pad_y, new_w, new_h};
+    if (!rgaImprocessToBuffer(src_import, continuous.cols, continuous.rows, slot.canvas_bgr, dst_w,
+                              dst_h, srect, drect)) {
+        cv::Mat canvas_mat(dst_h, dst_w, CV_8UC3, slot.canvas_bgr.data());
+        cv::Mat resized;
+        cv::resize(continuous, resized, cv::Size(new_w, new_h));
+        resized.copyTo(canvas_mat(cv::Rect(pad_x, pad_y, new_w, new_h)));
+    }
+
+    const size_t nbytes = slot.canvas_bgr.byteSize();
+    if (output_rgb) {
+        if (!rgaCvtBgrToRgb(slot.canvas_bgr, slot.rgb_nhwc)) {
+            cv::Mat canvas_mat(dst_h, dst_w, CV_8UC3, slot.canvas_bgr.data());
+            cv::Mat rgb;
+            cv::cvtColor(canvas_mat, rgb, cv::COLOR_BGR2RGB);
+            assignNhwcBytes(out_nhwc, rgb.data, nbytes);
+            return true;
+        }
+        assignNhwcBytes(out_nhwc, slot.rgb_nhwc.data(), nbytes);
+        return true;
+    }
+
+    assignNhwcBytes(out_nhwc, slot.canvas_bgr.data(), nbytes);
+    return true;
+}
+
+bool rgaLetterboxImpl(const cv::Mat& bgr,
+                      int dst_w,
+                      int dst_h,
+                      bool output_rgb,
+                      int pad_gray,
+                      std::vector<uint8_t>& out_nhwc,
+                      LetterboxMeta& letterbox,
+                      PreprocessBufferPool* buffer_pool) {
+    if (bgr.empty() || dst_w <= 0 || dst_h <= 0) {
+        return false;
+    }
+
+    if (buffer_pool) {
+        PreprocessLetterboxSlot* slot = buffer_pool->letterboxSlot(dst_w, dst_h);
+        if (slot && rgaLetterboxWithPool(bgr, dst_w, dst_h, output_rgb, pad_gray, out_nhwc,
+                                         letterbox, *slot)) {
+            return true;
+        }
+    }
+
+    const float r = std::min(static_cast<float>(dst_w) / static_cast<float>(bgr.cols),
+                             static_cast<float>(dst_h) / static_cast<float>(bgr.rows));
+    const int new_w = std::max(1, static_cast<int>(std::round(bgr.cols * r)));
+    const int new_h = std::max(1, static_cast<int>(std::round(bgr.rows * r)));
+    const int pad_x = (dst_w - new_w) / 2;
+    const int pad_y = (dst_h - new_h) / 2;
+
+    letterbox = {};
+    letterbox.enabled = true;
+    letterbox.scale = r;
+    letterbox.pad_x = pad_x;
+    letterbox.pad_y = pad_y;
+    letterbox.source_w = bgr.cols;
+    letterbox.source_h = bgr.rows;
+
+    cv::Mat src = bgr;
+    if (!src.isContinuous()) {
+        src = src.clone();
+    }
 
     std::vector<uint8_t> canvas(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 3u,
                                  static_cast<uint8_t>(pad_gray));
@@ -257,13 +383,15 @@ bool preprocessLetterboxBgr(const cv::Mat& bgr,
                             int pad_gray,
                             bool prefer_rga,
                             std::vector<uint8_t>& out_nhwc,
-                            LetterboxMeta& letterbox) {
+                            LetterboxMeta& letterbox,
+                            PreprocessBufferPool* buffer_pool) {
     if (bgr.empty() || dst_w <= 0 || dst_h <= 0) {
         return false;
     }
     const int gray = pad_gray > 0 ? pad_gray : kDefaultPadGray;
     if (prefer_rga && rgaPreprocessAvailable()) {
-        if (rgaLetterboxImpl(bgr, dst_w, dst_h, output_rgb, gray, out_nhwc, letterbox)) {
+        if (rgaLetterboxImpl(bgr, dst_w, dst_h, output_rgb, gray, out_nhwc, letterbox,
+                             buffer_pool)) {
             return true;
         }
     }
@@ -445,7 +573,7 @@ bool convertBgrToRgbBuffer(std::vector<uint8_t>& bgr_nhwc, int w, int h, bool pr
         std::memcpy(bgr_nhwc.data(), rgb.data, bgr_nhwc.size());
         return true;
     }
-    bgr_nhwc = std::move(rgb_storage);
+    assignNhwcBytes(bgr_nhwc, rgb_storage.data(), rgb_storage.size());
     return true;
 }
 

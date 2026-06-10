@@ -195,11 +195,21 @@ struct AppConfig {
     bool session_bootstrap_enabled = true;
     bool session_hand_fallback = false;
     int session_hand_end_stable_ms = 1500;
-    int session_item_confirm_ms = 500;
+    int session_item_confirm_ms = 1500;
     int session_item_scan_delay_ms = 800;
+    /** Max retries when before_confirm quality gate fails (same delay each). */
+    int session_before_confirm_max_retries = 4;
+    /** Min aggregated infer frames on closed baseline for before_confirm. */
+    int session_before_min_aggregate_frames = 2;
+    /** Max age of closed baseline when seeding session before_items (0 = closed_scan + 60s). */
+    int session_before_baseline_max_age_ms = 0;
+    /** Door open shorter than this with no hand → session_cancel (not session_end). */
+    int session_min_open_duration_ms = 800;
+    /** Re-open within this window after cancel reuses the same session_id. */
+    int session_merge_window_ms = 1500;
     bool item_detector_enabled = true;
     std::string item_model_path = "models/new_box_best_rk3566.rknn";
-    float item_conf_threshold = 0.15f;
+    float item_conf_threshold = 0.10f;
     float item_nms_threshold = 0.50f;
     /** YOLO data.yaml (names: [...]) or one-class-name-per-line text file. */
     std::string item_class_names_path = "config/new_box_data.yaml";
@@ -234,6 +244,12 @@ struct AppConfig {
     int session_item_after_delay_ms = 500;
     bool item_diff_use_iou = true;
     float item_diff_iou_thresh = 0.30f;
+    /** Scan-window cluster: min detections matched (class+IoU) across frames. */
+    int item_scan_cluster_min_hits = 2;
+    /** Scan-window cluster: min average confidence to become stable snapshot item. */
+    float item_scan_cluster_min_avg_conf = 0.22f;
+    /** Scan-window cluster: min peak confidence in any frame. */
+    float item_scan_cluster_min_max_conf = 0.28f;
     std::string inventory_json_path = "data/inventory.json";
     std::string review_queue_path = "data/review_queue.jsonl";
     std::string session_replay_dir = "logs/sessions";
@@ -249,6 +265,8 @@ struct AppConfig {
     float inventory_confidence_floor = 0.25f;
     /** Without hand in session, closed scan may never decrement quantity. */
     bool inventory_no_hand_scan_no_delete = true;
+    /** No-hand closed scan: set qty to observed count (not increment-only). */
+    bool inventory_closed_scan_sync_qty = true;
     /** Item RKNN while hand is in ROI during open-door session (after 1s open scan). */
     bool item_infer_during_hand_session = false;
     int item_hand_infer_stride = 3;
@@ -277,17 +295,54 @@ struct AppConfig {
     int item_infer_stride = 4;
     /** Door-closed continuous monitor infer stride (0 = use item_infer_stride). */
     int item_closed_infer_stride = 2;
+    /** Min stride for item infer while hand FSM boost active (when defer is off). */
+    int item_hand_boost_infer_stride = 8;
     /** Min score to draw item boxes (can be lower than item_conf_threshold). */
     float item_draw_min_score = 0.10f;
     /** JSONL item_snapshot log interval while door closed (ms). */
     int item_log_interval_ms = 2000;
     /** Min score to emit confirmed inventory event (weighted fusion). */
     float fusion_confirm_threshold = 0.75f;
+    /** final_conf >= this with gesture-aligned put/take → auto_confirm. */
+    float fusion_auto_confirm_threshold = 0.40f;
+    /** final_conf < this → force needs_review. */
+    float fusion_force_review_threshold = 0.20f;
+    /** Min item detection score in before/after for auto_confirm. */
+    float fusion_item_quality_min_score = 0.10f;
+    /** Strong tier: score >= this participates in auto inventory diff. */
+    float item_strong_min_score = 0.40f;
+    /** Weak tier: score >= this but < strong is review evidence only. */
+    float item_weak_min_score = 0.20f;
+    /**
+     * Item_delta without gesture: final_conf >= this → auto_confirm put/take.
+     * 0 = always needs_review (no item-only auto confirm).
+     */
+    float fusion_item_only_auto_confirm_threshold = 0.40f;
+    /** Baseline stable tier (multi-frame aggregate; diff allowed). */
+    float baseline_stable_min_avg_conf = 0.22f;
+    float baseline_stable_min_max_conf = 0.28f;
+    /** Baseline inventory-safe tier (auto put/take / closed sync). */
+    int baseline_inventory_safe_min_items = 1;
+    float baseline_inventory_safe_min_avg_conf = 0.35f;
+    float baseline_inventory_safe_min_max_conf = 0.40f;
     /** Min score to queue needs_review instead of ignore. */
     float fusion_review_threshold = 0.45f;
     /** After hand_leave, aggregate this many item snapshots before diff/fusion. */
     int item_snapshot_aggregate_frames = 3;
     bool draw_item_boxes = true;
+
+    /** Interaction-time evidence buffer (cache key frames, batch infer after hand leave). */
+    bool interaction_evidence_enabled = true;
+    int interaction_evidence_cache_ms = 50;
+    int interaction_evidence_batch_infer_max = 5;
+    int interaction_evidence_post_leave_ms = 500;
+    int interaction_evidence_ring_capacity = 12;
+    int interaction_evidence_inside_dwell_frames = 8;
+
+    /** Segmented infer pipeline benchmark (queue/pre/npu/post/total ms). */
+    bool infer_pipeline_benchmark_enabled = true;
+    int infer_pipeline_benchmark_log_interval_ms = 5000;
+    int infer_pipeline_benchmark_window = 32;
 };
 
 bool loadConfig(const std::string& path, AppConfig& out);

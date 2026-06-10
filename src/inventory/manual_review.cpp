@@ -1,5 +1,6 @@
 #include "fridge/inventory/manual_review.hpp"
 
+#include <chrono>
 #include <sstream>
 
 namespace fridge {
@@ -70,11 +71,17 @@ bool resolveManualConfirmed(const ReviewQueueEntry& entry, const std::string& ac
 
 std::string manualReviewJsonl(const std::string& action, const ReviewQueueEntry& entry,
                               const ConfirmedInfo* applied) {
+    const auto now = std::chrono::system_clock::now();
+    const int64_t wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                now.time_since_epoch())
+                                .count();
     std::ostringstream os;
     os << "{\"record_type\":\"manual_review\""
+       << ",\"type\":\"" << action << "\""
        << ",\"action\":\"" << action << "\""
        << ",\"queue_id\":" << entry.id << ",\"reason\":\"" << entry.reason << "\""
-       << ",\"session_id\":" << entry.session_id << ",\"ts\":" << entry.timestamp_ms;
+       << ",\"session_id\":" << entry.session_id << ",\"ts\":" << entry.timestamp_ms
+       << ",\"wall_ts\":" << wall_ms;
     if (applied) {
         os << ",\"applied\":{\"type\":\"" << fridgeEventTypeName(applied->type) << "\",\"class\":\""
            << applied->class_name << "\",\"quantity\":" << applied->quantity << "}";

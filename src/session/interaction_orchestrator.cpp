@@ -180,15 +180,13 @@ void InteractionOrchestrator::onSnapshotReady(const char* tag, int session_id,
         record.timestamp_ms = timestamp_ms;
         record.before_items = before_items_;
         record.after_items = after_items_;
-        record.item_delta =
-            diffItems(before_items_, after_items_, cfg_.item_diff_iou_thresh, true);
+        populateTieredItemDiff(record, cfg_);
         if (pending_candidate_) {
             record.candidate = *pending_candidate_;
         }
-        FusionInput fin;
-        fin.candidate = record.candidate;
-        fin.item_delta = record.item_delta;
-        record.confirmed = fuseInteraction(fin);
+        const FusionContext ctx =
+            fusionContextFromRecord(record, cfg_, hand_held_.ready(), true);
+        applyFusionDecisionToRecord(record, decideFusion(ctx));
         emitRecord(std::move(record));
     }
 }
@@ -210,39 +208,22 @@ void InteractionOrchestrator::tryFuseAfterCandidate(int64_t timestamp_ms) {
     record.timestamp_ms = timestamp_ms;
     record.before_items = before_items_;
     record.after_items = after_items_;
-    record.item_delta = diffItems(before_items_, after_items_, cfg_.item_diff_iou_thresh, true);
+    populateTieredItemDiff(record, cfg_);
     if (pending_candidate_) {
         record.candidate = *pending_candidate_;
     }
 
-    FusionInput fin;
-    fin.candidate = record.candidate;
-    fin.item_delta = record.item_delta;
-    fin.confirm_threshold = cfg_.fusion_confirm_threshold;
-    fin.review_threshold = cfg_.fusion_review_threshold;
-    fin.snapshot_aggregate_frames = std::max(1, cfg_.item_snapshot_aggregate_frames);
     if (hand_held_.ready()) {
         record.hand_held = hand_held_.evidence();
-        fin.hand_held = record.hand_held;
         record.active_hand_id = hand_held_.evidence().hand_track_id;
         record.hand_held_enter_samples = hand_held_.enterSamples();
         record.hand_held_leave_samples = hand_held_.leaveSamples();
     }
     record.object_trajectory = object_tracker_.summarize();
-    fin.object_trajectory = record.object_trajectory;
 
-    const EvidenceScores scores = computeEvidenceScores(fin);
-    record.fusion_put_score = scores.put;
-    record.fusion_take_score = scores.take;
-    record.fusion_gesture_score = scores.gesture;
-    record.fusion_item_score = scores.item;
-    record.fusion_track_score = scores.track;
-    record.fusion_session_score = scores.session;
-    record.fusion_final_score = scores.final_score;
-
-    record.confirmed = fuseInteraction(fin);
-
-    record.confirmed = fuseInteraction(fin);
+    const FusionContext ctx =
+        fusionContextFromRecord(record, cfg_, hand_held_.ready(), true);
+    applyFusionDecisionToRecord(record, decideFusion(ctx));
 
     // Session-level fusion: inventory closure handled in GestureApp::onInteractionRecord.
     emitRecord(std::move(record));

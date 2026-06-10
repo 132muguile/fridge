@@ -8,6 +8,7 @@
 
 #include "fridge/core/config.hpp"
 #include "fridge/runtime/i_infer_engine.hpp"
+#include "fridge/runtime/infer_pipeline_benchmark.hpp"
 #include "fridge/runtime/npu_executor.hpp"
 #include "fridge/runtime/rknn/rknn_model.hpp"
 #include "fridge/runtime/rknn_preprocess.hpp"
@@ -30,7 +31,8 @@ public:
     bool runNpu(const RknnPreprocessResult& prep, const LetterboxMeta& letterbox,
                 InferOutput& output);
     std::future<bool> runNpuAsync(const RknnPreprocessResult& prep, const LetterboxMeta& letterbox,
-                                  InferOutput& output);
+                                  InferOutput& output,
+                                  const std::shared_ptr<InferStageTimings>& timings = nullptr);
 
     rknn_context context() const;
 

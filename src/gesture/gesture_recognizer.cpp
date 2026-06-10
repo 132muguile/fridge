@@ -15,8 +15,8 @@ GestureResult GestureRecognizer::classifyLeave(const TrackLeaveSession& session)
         return out;
     }
 
-    const float dx = session.last_cx - session.first_cx;
-    float dy = session.last_cy - session.first_cy;
+    const float dx = session.last_cx - session.trajOriginCx();
+    float dy = session.last_cy - session.trajOriginCy();
     if (cfg_.invert_y_axis) {
         dy = -dy;
     }
@@ -54,8 +54,14 @@ GestureResult GestureRecognizer::classifyLeave(const TrackLeaveSession& session)
     }
 
     if (stayed_inside) {
-        out.type = GestureType::TakeOut;
-        out.confidence = 0.7f;
+        // Ambiguous vertical direction — never default to take_out; fusion uses item_delta.
+        if (!entered_from_outside || motion < 0.05f || abs_dy < 0.04f) {
+            out.type = GestureType::Organize;
+            out.confidence = 0.55f;
+        } else {
+            out.type = GestureType::PassThrough;
+            out.confidence = 0.55f;
+        }
         return out;
     }
 

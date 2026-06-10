@@ -8,6 +8,8 @@
 #include <mutex>
 #include <thread>
 
+#include "fridge/runtime/preprocess_buffer_pool.hpp"
+
 namespace fridge {
 
 /** Shared CPU thread for letterbox/RGA/tile prep before NPU enqueue. */
@@ -26,6 +28,9 @@ public:
     void stop();
     bool isRunning() const { return running_; }
 
+    /** Worker-owned letterbox/RGA scratch buffers (not a thread pool). */
+    PreprocessBufferPool& bufferPool() { return buffer_pool_; }
+
     /**
      * Enqueue preprocess work. Hand jobs preempt item jobs on dequeue.
      * When drop_pending is true, unstarted jobs of the same priority are discarded
@@ -37,6 +42,7 @@ private:
     PreprocessExecutor() = default;
     void workerLoop();
 
+    PreprocessBufferPool buffer_pool_;
     std::thread worker_;
     std::mutex queue_mu_;
     std::condition_variable queue_cv_;

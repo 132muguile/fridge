@@ -1,0 +1,41 @@
+#pragma once
+
+#include "fridge/core/config.hpp"
+#include "fridge/session/session_types.hpp"
+
+#include <vector>
+
+namespace fridge {
+
+/** Multi-frame item scan aggregator: class + IoU clusters with hit/avg/max gates. */
+class ItemScanWindowBuffer {
+public:
+    explicit ItemScanWindowBuffer(const AppConfig& cfg);
+
+    void reset();
+    void pushFrame(const std::vector<ItemDetection>& items);
+    std::vector<ItemDetection> finalizeStable() const;
+
+    int frameCount() const { return frame_count_; }
+    int clusterCount() const { return static_cast<int>(clusters_.size()); }
+
+private:
+    struct Cluster {
+        std::string class_name;
+        Rect2f box{};
+        int hit_count = 0;
+        float score_sum = 0.f;
+        float max_score = 0.f;
+    };
+
+    AppConfig cfg_;
+    std::vector<Cluster> clusters_;
+    int frame_count_ = 0;
+
+    static bool matchesCluster(const Cluster& cluster, const ItemDetection& det,
+                               float iou_thresh);
+    static void absorb(Cluster& cluster, const ItemDetection& det);
+    static ItemDetection toDetection(const Cluster& cluster);
+};
+
+}  // namespace fridge

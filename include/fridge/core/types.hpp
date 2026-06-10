@@ -173,11 +173,20 @@ enum class FridgeEventType {
     /** Hand says take-out; await closed_baseline to confirm inventory. */
     TakeOutPending,
     OrganizeConfirmed,
+    /** Visual baseline established (empty before → items seen); not a put-in. */
+    BaselineInitialized,
+    /** Before/after stable, same item counts; not organize. */
+    NoChange,
+    /** Both snapshots empty after stable scan. */
+    ScanEmpty,
+    /** Scan completed but quality too low for inventory-safe diff. */
+    ScanUncertain,
     NeedsReview,
     DoorOpen,
     DoorClosed,
     SessionStart,
-    SessionEnd
+    SessionEnd,
+    SessionCancel
 };
 
 enum class InteractionLifecycle {
@@ -234,11 +243,16 @@ inline const char* fridgeEventTypeName(FridgeEventType t) {
         case FridgeEventType::PutInPending: return "put_in_pending";
         case FridgeEventType::TakeOutPending: return "take_out_pending";
         case FridgeEventType::OrganizeConfirmed: return "organize_confirmed";
+        case FridgeEventType::BaselineInitialized: return "baseline_initialized";
+        case FridgeEventType::NoChange: return "no_change";
+        case FridgeEventType::ScanEmpty: return "scan_empty";
+        case FridgeEventType::ScanUncertain: return "scan_uncertain";
         case FridgeEventType::NeedsReview: return "needs_review";
         case FridgeEventType::DoorOpen: return "door_open";
         case FridgeEventType::DoorClosed: return "door_closed";
         case FridgeEventType::SessionStart: return "session_start";
         case FridgeEventType::SessionEnd: return "session_end";
+        case FridgeEventType::SessionCancel: return "session_cancel";
         default: return "none";
     }
 }

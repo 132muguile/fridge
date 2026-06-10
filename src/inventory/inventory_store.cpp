@@ -4,6 +4,7 @@
 #include "fridge/inventory/item_diff.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -226,6 +227,10 @@ void InventoryStore::pushRecentConfirmed(const ConfirmedInfo& confirmed, int64_t
     s.confidence = confirmed.confidence;
     s.timestamp_ms = timestamp_ms;
     s.session_id = session_id;
+    const auto now = std::chrono::system_clock::now();
+    s.wall_ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       now.time_since_epoch())
+                       .count();
     recent_confirmed_.push_back(s);
     while (recent_confirmed_.size() > kMaxRecentConfirmed) {
         recent_confirmed_.erase(recent_confirmed_.begin());
@@ -376,6 +381,40 @@ void InventoryStore::applyPositiveObservation(const std::string& cls, int observ
     }
 }
 
+void InventoryStore::syncItemQuantity(const std::string& cls, int observed_qty,
+                                      int64_t timestamp_ms,
+                                      std::vector<ItemCountDelta>& deltas) {
+    InventoryItem* it = findItem(cls);
+    if (!it) {
+        return;
+    }
+    observed_qty = std::max(0, observed_qty);
+    if (observed_qty == it->quantity) {
+        it->missing_streak = 0;
+        if (observed_qty > 0) {
+            it->last_seen_closed_scan = timestamp_ms;
+            it->confidence =
+                std::min(1.f, it->confidence + std::max(0.02f, cfg_.inventory_conf_seen_boost));
+        }
+        return;
+    }
+    const int delta = observed_qty - it->quantity;
+    it->quantity = observed_qty;
+    it->updated_at = timestamp_ms;
+    it->missing_streak = 0;
+    if (observed_qty > 0) {
+        it->last_seen_closed_scan = timestamp_ms;
+        it->confidence =
+            std::min(1.f, it->confidence + std::max(0.02f, cfg_.inventory_conf_seen_boost));
+    } else {
+        it->confidence =
+            std::max(cfg_.inventory_confidence_floor, it->confidence - cfg_.inventory_conf_miss_decay);
+    }
+    deltas.push_back({cls, delta});
+    std::cout << "[inventory] sync_qty " << cls << " -> " << observed_qty << " (delta=" << delta
+              << ")\n";
+}
+
 void InventoryStore::applyNegativeObservation(InventoryItem& it, bool session_had_hand,
                                               int64_t timestamp_ms,
                                               std::vector<ItemCountDelta>& deltas) {
@@ -458,13 +497,17 @@ ClosedBaselineResult InventoryStore::applyClosedObservation(
         known.push_back(it.category);
     }
 
+    const bool sync_no_hand =
+        cfg_.inventory_closed_scan_sync_qty && !session_had_hand;
     for (const auto& cls : known) {
         InventoryItem* it = findItem(cls);
         if (!it) {
             continue;
         }
         const int obs_qty = observed.count(cls) ? observed.at(cls) : 0;
-        if (obs_qty > 0) {
+        if (sync_no_hand) {
+            syncItemQuantity(cls, obs_qty, timestamp_ms, out.observation_deltas);
+        } else if (obs_qty > 0) {
             applyPositiveObservation(cls, obs_qty, timestamp_ms, out.observation_deltas);
         } else {
             applyNegativeObservation(*it, session_had_hand, timestamp_ms, out.observation_deltas);
@@ -564,8 +607,8 @@ std::string InventoryStore::recentConfirmedJson() const {
         const auto& c = recent_confirmed_[i];
         os << "{\"type\":\"" << fridgeEventTypeName(c.type) << "\",\"class\":\""
            << c.class_name << "\",\"quantity\":" << c.quantity << ",\"confidence\":"
-           << c.confidence << ",\"ts\":" << c.timestamp_ms << ",\"session_id\":" << c.session_id
-           << "}";
+           << c.confidence << ",\"ts\":" << c.timestamp_ms << ",\"wall_ts\":" << c.wall_ts_ms
+           << ",\"session_id\":" << c.session_id << "}";
     }
     os << "]";
     return os.str();

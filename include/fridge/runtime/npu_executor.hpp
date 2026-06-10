@@ -11,9 +11,11 @@
 #include <vector>
 
 #include "fridge/runtime/infer_output.hpp"
+#include "fridge/runtime/infer_pipeline_benchmark.hpp"
 #include "fridge/runtime/rknn_preprocess.hpp"
 #include "fridge/runtime/tensor_desc.hpp"
 
+#include <chrono>
 #include <rknn_api.h>
 
 namespace fridge {
@@ -31,6 +33,9 @@ public:
     void start();
     void stop();
     bool isRunning() const { return running_; }
+
+    /** Drop queued item jobs (e.g. when hand tracking needs NPU). */
+    void clearItemQueue();
 
     /** Blocks until this job completes. */
     bool run(rknn_context ctx,
@@ -50,7 +55,8 @@ public:
                                   const OutputTensorDesc& out_desc,
                                   const LetterboxMeta& letterbox,
                                   InferOutput& output,
-                                  Priority priority);
+                                  Priority priority,
+                                  const std::shared_ptr<InferStageTimings>& timings = nullptr);
 
 private:
     NpuExecutor() = default;
@@ -66,6 +72,8 @@ private:
         InferOutput* output = nullptr;
         Priority priority = Priority::Item;
         bool ok = false;
+        std::chrono::steady_clock::time_point enqueued_at{};
+        std::shared_ptr<InferStageTimings> timings;
         std::shared_ptr<std::promise<bool>> async_promise;
         std::mutex* done_mu = nullptr;
         std::condition_variable* done_cv = nullptr;

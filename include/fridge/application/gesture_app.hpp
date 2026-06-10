@@ -24,6 +24,7 @@
 #include "fridge/vision/async_item_detector.hpp"
 #include "fridge/gesture/roi_geometry.hpp"
 #include "fridge/session/session_event_fusion.hpp"
+#include "fridge/session/interaction_evidence_buffer.hpp"
 #include "fridge/vision/async_hand_detector.hpp"
 #include "fridge/vision/detect_frame_prep.hpp"
 #include "fridge/vision/hand_box_filter.hpp"
@@ -93,22 +94,34 @@ private:
     InteractionFsmState last_fsm_state_ = InteractionFsmState::Idle;
     HandZone last_hud_zone_ = HandZone::Unknown;
     int last_hud_track_id_ = -1;
+    int64_t pending_door_close_ts_ = 0;
     void emitFsmEvent(const TrackInteractionUpdate& fsm_out, int64_t timestamp_ms,
                       const HandTrack* hand, const cv::Mat& frame);
     void pollDoorAndSession(int64_t timestamp_ms);
     void emitFridgeEvent(FridgeEventType type, int64_t timestamp_ms, const std::string& reason = {},
                          int session_id = -1);
     void resetInteractionOnDoorClose();
+    void processPendingDoorClose(int64_t timestamp_ms, int frame_w, int frame_h);
     void runItemDetectionWhileClosed(const cv::Mat& frame, const FrameMeta& meta,
                                      const SessionGate& sg);
+    void maybeSyncInventoryFromClosedMonitor(const FrameMeta& meta);
+    void pollItemDetectResults(const cv::Mat& frame);
+    void submitItemInferenceIfDue(const cv::Mat& frame, const FrameMeta& meta,
+                                  const SessionGate& sg);
     void runInteractionPipeline(const cv::Mat& frame, const FrameMeta& meta);
     void runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, const SessionGate& sg);
     void submitItemDetectFrame(const cv::Mat& frame);
     void finalizeTimedScanWindows(const FrameMeta& meta);
+    void tryConfirmSessionBeforeBaseline(const FrameMeta& meta);
+    void clearBeforeConfirmPending();
+    void scheduleBeforeConfirm(int session_id, int64_t timestamp_ms);
     SessionGate adjustSessionGate(SessionGate sg, const FrameMeta& meta, DoorState door);
     void updatePreHandStreamStatus(DoorState door, const SessionGate& sg, int64_t timestamp_ms);
     bool doorClosedForItemScan() const;
     bool itemInferActiveNow(const SessionGate& sg, int64_t timestamp_ms) const;
+    bool itemInferDeferredForHand() const;
+    int resolveItemInferStride(const FrameMeta& meta) const;
+    void syncHandBoostItemScheduling();
     bool processAsyncHandDetect(const cv::Mat& frame, const FrameMeta& meta);
     std::vector<HandTrack> buildHandDrawList(const FrameMeta& meta, bool new_rknn) const;
     void drawHandVisualization(cv::Mat& vis_frame, const std::vector<HandTrack>& draw_list,
@@ -124,6 +137,9 @@ private:
                           const SessionGate* gate_override = nullptr);
     void finalizeStreamFrame(cv::Mat& vis_frame);
     void feedHandHeldSession(const FrameMeta& meta, const TrackInteractionUpdate& fsm_out);
+    void tickInteractionEvidence(const cv::Mat& frame, const FrameMeta& meta,
+                                 const TrackInteractionUpdate& fsm_out);
+    void drainInteractionEvidenceInfer();
     std::vector<HandDetection> last_raw_decode_;
     std::vector<HandDetection> debug_raw_high_;
     std::vector<HandDetection> debug_roi_high_;
@@ -142,6 +158,14 @@ private:
     uint64_t last_item_consumed_seq_ = 0;
     SessionGate last_session_gate_{};
     int64_t last_frame_ts_ms_ = 0;
+    int pending_before_confirm_session_id_ = -1;
+    int64_t before_confirm_due_ms_ = 0;
+    int before_confirm_retries_ = 0;
+    int64_t closed_monitor_sync_ms_ = 0;
+    bool suppress_closed_fusion_ = false;
+    bool last_hand_infer_boost_ = false;
+    bool interaction_deep_inside_captured_ = false;
+    InteractionEvidenceBuffer evidence_buffer_;
     std::vector<ItemDetection> last_item_detections_;
     cv::Mat last_bgr_frame_;
     bool shouldLogPost(int raw_high, int after_roi, int after_sanity) const;

@@ -2,9 +2,7 @@
 
 #include "fridge/runtime/rga_preprocess.hpp"
 
-#include <chrono>
 #include <cmath>
-#include <fstream>
 
 #include <opencv2/imgproc.hpp>
 
@@ -133,22 +131,6 @@ DetectFramePrep buildItemDetectFramePrep(const cv::Mat& frame_bgr, const AppConf
         cfg.item_detect_max_width > 0 ? cfg.item_detect_max_width : cfg.detect_max_width;
     item_cfg.detect_max_width = item_max_w;
     DetectFramePrep prep = buildDetectFramePrep(frame_bgr, item_cfg);
-    // #region agent log
-    {
-        std::ofstream _df("/home/cat/fridge1/logs/debug-38b5c6.log", std::ios::app);
-        _df << "{\"sessionId\":\"38b5c6\",\"hypothesisId\":\"A,E\",\"location\":\"detect_frame_prep.cpp:buildItemDetectFramePrep\","
-            << "\"message\":\"item prep via detect_roi\",\"data\":{\"offset_x\":" << prep.offset_x
-            << ",\"offset_y\":" << prep.offset_y << ",\"map_w\":" << prep.map_w
-            << ",\"map_h\":" << prep.map_h << ",\"detect_w\":" << prep.detect_w
-            << ",\"detect_h\":" << prep.detect_h << ",\"to_map_x\":" << prep.to_map_x
-            << ",\"to_map_y\":" << prep.to_map_y << ",\"bgr_empty\":" << (prep.bgr.empty() ? 1 : 0)
-            << "},\"timestamp\":"
-            << std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::system_clock::now().time_since_epoch())
-                   .count()
-            << "}\n";
-    }
-    // #endregion
     return prep;
 }
 

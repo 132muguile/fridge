@@ -136,20 +136,40 @@ void TrackInteractionFsm::beginSession(const HandTrack& track, int frame_w, int 
     session_.first_overlap = track.roi_overlap;
     session_.max_overlap = track.roi_overlap;
     session_.saw_boundary = saw_boundary_ || track.saw_boundary;
-    recordSample(track, frame_w, frame_h);
+    if (frame_w > 0 && frame_h > 0) {
+        const Rect2f box = track.has_smoothed_box ? track.smoothed_box : track.last.box;
+        const float cx = box.centerX() / static_cast<float>(frame_w);
+        const float cy = box.centerY() / static_cast<float>(frame_h);
+        session_.lockOrigin(cx, cy);
+        session_.last_cx = cx;
+        session_.last_cy = cy;
+        session_.max_inside_overlap =
+            insideRoiOverlap(box, frame_w, frame_h, cfg_);
+    }
+    if (track.saw_boundary) {
+        session_.saw_boundary = true;
+    }
 }
 
-void TrackInteractionFsm::recordSample(const HandTrack& track, int frame_w, int frame_h) {
+void TrackInteractionFsm::recordApproachSample(const HandTrack& track, int frame_w, int frame_h) {
     if (frame_w <= 0 || frame_h <= 0) {
         return;
     }
     const Rect2f box = track.has_smoothed_box ? track.smoothed_box : track.last.box;
     const float cx = box.centerX() / static_cast<float>(frame_w);
     const float cy = box.centerY() / static_cast<float>(frame_h);
-    if (session_.inside_dwell_frames == 0 && inside_dwell_frames_ <= 1) {
-        session_.first_cx = cx;
-        session_.first_cy = cy;
+    session_.pushApproachSample(cx, cy);
+    updateTrajectorySample(track, frame_w, frame_h);
+}
+
+void TrackInteractionFsm::updateTrajectorySample(const HandTrack& track, int frame_w,
+                                                 int frame_h) {
+    if (frame_w <= 0 || frame_h <= 0) {
+        return;
     }
+    const Rect2f box = track.has_smoothed_box ? track.smoothed_box : track.last.box;
+    const float cx = box.centerX() / static_cast<float>(frame_w);
+    const float cy = box.centerY() / static_cast<float>(frame_h);
     session_.last_cx = cx;
     session_.last_cy = cy;
     session_.max_overlap = std::max(session_.max_overlap, track.roi_overlap);
@@ -159,6 +179,10 @@ void TrackInteractionFsm::recordSample(const HandTrack& track, int frame_w, int 
         session_.saw_boundary = true;
     }
     session_.inside_dwell_frames = inside_dwell_frames_;
+}
+
+void TrackInteractionFsm::recordSample(const HandTrack& track, int frame_w, int frame_h) {
+    updateTrajectorySample(track, frame_w, frame_h);
 }
 
 GestureResult TrackInteractionFsm::finishSession() {
@@ -253,6 +277,7 @@ TrackInteractionUpdate TrackInteractionFsm::update(const std::vector<HandTrack>&
                     rknn_confirm_streak_ += 1;
                     outside_confirm_streak_ = 0;
                     static_low_motion_streak_ = 0;
+                    recordApproachSample(*tr, frame_w, frame_h);
                     out.fsm_hand_box = b;
                     out.has_fsm_hand_box = true;
                 } else if (zone == HandZone::Inside && saw_boundary_ &&
@@ -385,6 +410,68 @@ TrackInteractionUpdate TrackInteractionFsm::update(const std::vector<HandTrack>&
             hand_leaving_frames_ = 0;
             session_ = {};
             out.state_changed = true;
+            break;
+    }
+
+    out.state = state_;
+    out.inside_dwell_frames = inside_dwell_frames_;
+    out.active_track_id = active_track_id_;
+    return out;
+}
+
+TrackInteractionUpdate TrackInteractionFsm::forceFinalizeOnDoorClose(int frame_w, int frame_h) {
+    TrackInteractionUpdate out;
+    out.prev_state = state_;
+    out.state = state_;
+    out.inside_dwell_frames = inside_dwell_frames_;
+    out.active_track_id = active_track_id_;
+
+    auto clearSession = [&]() {
+        inside_confirm_streak_ = 0;
+        outside_confirm_streak_ = 0;
+        inside_dwell_frames_ = 0;
+        hand_leaving_frames_ = 0;
+        rknn_confirm_streak_ = 0;
+        static_low_motion_streak_ = 0;
+        saw_boundary_ = false;
+        approach_ref_cy_ = 0.f;
+        active_track_id_ = -1;
+        session_ = {};
+        state_ = InteractionFsmState::Idle;
+    };
+
+    switch (state_) {
+        case InteractionFsmState::HandInsideTracking: {
+            out.gesture = finishSession();
+            out.lifecycle = InteractionLifecycle::HandLeave;
+            out.traj_start_cx = session_.first_cx;
+            out.traj_start_cy = session_.first_cy;
+            out.traj_end_cx = session_.last_cx;
+            out.traj_end_cy = session_.last_cy;
+            if (session_.last_cx > 0.f || session_.last_cy > 0.f) {
+                out.fsm_hand_box = Rect2f{session_.last_cx * static_cast<float>(frame_w),
+                                          session_.last_cy * static_cast<float>(frame_h),
+                                          session_.last_cx * static_cast<float>(frame_w) + 1.f,
+                                          session_.last_cy * static_cast<float>(frame_h) + 1.f};
+                out.has_fsm_hand_box = frame_w > 0 && frame_h > 0;
+            }
+            clearSession();
+            out.state_changed = true;
+            break;
+        }
+        case InteractionFsmState::HandApproach:
+            out.door_close_abort = true;
+            clearSession();
+            out.state_changed = true;
+            break;
+        case InteractionFsmState::HandLeaving:
+        case InteractionFsmState::AwaitAfterSnapshot:
+        case InteractionFsmState::AwaitClosedConfirm:
+        case InteractionFsmState::Done:
+            clearSession();
+            out.state_changed = true;
+            break;
+        default:
             break;
     }
 

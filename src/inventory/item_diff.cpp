@@ -139,4 +139,64 @@ std::vector<ItemDetection> aggregateItemSnapshots(
     return out;
 }
 
+ItemSnapshotQuality assessItemSnapshotQuality(const std::vector<ItemDetection>& items,
+                                              const ItemSnapshotQualityGate& gate) {
+    ItemSnapshotQuality q;
+    q.item_count = static_cast<int>(items.size());
+    q.too_empty = q.item_count < std::max(1, gate.min_items);
+    if (items.empty()) {
+        return q;
+    }
+    float sum = 0.f;
+    for (const auto& d : items) {
+        sum += d.score;
+        if (d.score < gate.low_conf_threshold) {
+            ++q.low_conf_count;
+        }
+    }
+    q.avg_conf = sum / static_cast<float>(items.size());
+    const bool low_avg = q.avg_conf < gate.min_avg_conf;
+    const bool too_many_low =
+        q.low_conf_count >= std::max(1, q.item_count / 2);
+    q.acceptable = !q.too_empty && !low_avg && !too_many_low;
+    return q;
+}
+
+std::vector<ItemDetection> filterItemsMinScore(const std::vector<ItemDetection>& items,
+                                               float min_score) {
+    std::vector<ItemDetection> out;
+    out.reserve(items.size());
+    for (const auto& it : items) {
+        if (it.score >= min_score) {
+            out.push_back(it);
+        }
+    }
+    return out;
+}
+
+std::vector<ItemDetection> filterItemsWeakTier(const std::vector<ItemDetection>& items,
+                                               float weak_min, float strong_min) {
+    std::vector<ItemDetection> out;
+    out.reserve(items.size());
+    for (const auto& it : items) {
+        if (it.score >= weak_min && it.score < strong_min) {
+            out.push_back(it);
+        }
+    }
+    return out;
+}
+
+TieredItemDiff tieredItemDiff(const std::vector<ItemDetection>& before,
+                              const std::vector<ItemDetection>& after, float iou_match_thresh,
+                              bool prefer_iou, float strong_min, float weak_min) {
+    TieredItemDiff out;
+    out.strong_before = filterItemsMinScore(before, strong_min);
+    out.strong_after = filterItemsMinScore(after, strong_min);
+    out.weak_before = filterItemsWeakTier(before, weak_min, strong_min);
+    out.weak_after = filterItemsWeakTier(after, weak_min, strong_min);
+    out.strong_delta =
+        diffItems(out.strong_before, out.strong_after, iou_match_thresh, prefer_iou);
+    return out;
+}
+
 }  // namespace fridge

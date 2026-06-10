@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "fridge/runtime/i_infer_engine.hpp"
+#include "fridge/runtime/infer_pipeline_benchmark.hpp"
 #include "fridge/runtime/rknn_preprocess.hpp"
 #include "fridge/vision/item_tiled_infer.hpp"
 #include "fridge/vision/yolo_v8_decoder.hpp"
@@ -26,7 +27,8 @@ public:
     bool runInfer(const cv::Mat& bgr, InferOutput& output);
     bool preprocessFrame(const cv::Mat& bgr, RknnPreprocessResult& prep, LetterboxMeta& letterbox);
     std::future<bool> runNpuAsync(const RknnPreprocessResult& prep, const LetterboxMeta& letterbox,
-                                  InferOutput& output);
+                                  InferOutput& output,
+                                  const std::shared_ptr<InferStageTimings>& timings = nullptr);
     std::vector<ItemDetection> decodeOutput(InferOutput output, int cols, int rows,
                                             bool count_infer);
     /** ROI 2×2 tiled infer; outputs full-frame coordinates. */

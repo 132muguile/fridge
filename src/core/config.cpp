@@ -267,6 +267,15 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "session_hand_end_stable_ms") out.session_hand_end_stable_ms = std::stoi(val);
             else if (key == "session_item_confirm_ms") out.session_item_confirm_ms = std::stoi(val);
             else if (key == "session_item_scan_delay_ms") out.session_item_scan_delay_ms = std::stoi(val);
+            else if (key == "session_before_confirm_max_retries")
+                out.session_before_confirm_max_retries = std::stoi(val);
+            else if (key == "session_before_min_aggregate_frames")
+                out.session_before_min_aggregate_frames = std::stoi(val);
+            else if (key == "session_before_baseline_max_age_ms")
+                out.session_before_baseline_max_age_ms = std::stoi(val);
+            else if (key == "session_min_open_duration_ms")
+                out.session_min_open_duration_ms = std::stoi(val);
+            else if (key == "session_merge_window_ms") out.session_merge_window_ms = std::stoi(val);
             else if (key == "item_detector_enabled") parseBool(val, out.item_detector_enabled);
             else if (key == "item_model_path") out.item_model_path = val;
             else if (key == "item_conf_threshold") out.item_conf_threshold = std::stof(val);
@@ -292,6 +301,12 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "session_item_after_delay_ms") out.session_item_after_delay_ms = std::stoi(val);
             else if (key == "item_diff_use_iou") parseBool(val, out.item_diff_use_iou);
             else if (key == "item_diff_iou_thresh") out.item_diff_iou_thresh = std::stof(val);
+            else if (key == "item_scan_cluster_min_hits")
+                out.item_scan_cluster_min_hits = std::stoi(val);
+            else if (key == "item_scan_cluster_min_avg_conf")
+                out.item_scan_cluster_min_avg_conf = std::stof(val);
+            else if (key == "item_scan_cluster_min_max_conf")
+                out.item_scan_cluster_min_max_conf = std::stof(val);
             else if (key == "inventory_json_path") out.inventory_json_path = val;
             else if (key == "review_queue_path") out.review_queue_path = val;
             else if (key == "session_replay_dir") out.session_replay_dir = val;
@@ -308,6 +323,8 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "inventory_confidence_floor") out.inventory_confidence_floor = std::stof(val);
             else if (key == "inventory_no_hand_scan_no_delete")
                 parseBool(val, out.inventory_no_hand_scan_no_delete);
+            else if (key == "inventory_closed_scan_sync_qty")
+                parseBool(val, out.inventory_closed_scan_sync_qty);
             else if (key == "item_infer_during_hand_session")
                 parseBool(val, out.item_infer_during_hand_session);
             else if (key == "item_hand_infer_stride") out.item_hand_infer_stride = std::stoi(val);
@@ -335,13 +352,55 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "object_track_iou_match") out.object_track_iou_match = std::stof(val);
             else if (key == "item_infer_stride") out.item_infer_stride = std::stoi(val);
             else if (key == "item_closed_infer_stride") out.item_closed_infer_stride = std::stoi(val);
+            else if (key == "item_hand_boost_infer_stride")
+                out.item_hand_boost_infer_stride = std::stoi(val);
             else if (key == "item_draw_min_score") out.item_draw_min_score = std::stof(val);
             else if (key == "item_log_interval_ms") out.item_log_interval_ms = std::stoi(val);
             else if (key == "draw_item_boxes") parseBool(val, out.draw_item_boxes);
+            else if (key == "infer_pipeline_benchmark_enabled")
+                parseBool(val, out.infer_pipeline_benchmark_enabled);
+            else if (key == "infer_pipeline_benchmark_log_interval_ms")
+                out.infer_pipeline_benchmark_log_interval_ms = std::stoi(val);
+            else if (key == "infer_pipeline_benchmark_window")
+                out.infer_pipeline_benchmark_window = std::stoi(val);
             else if (key == "fusion_confirm_threshold") out.fusion_confirm_threshold = std::stof(val);
+            else if (key == "fusion_auto_confirm_threshold")
+                out.fusion_auto_confirm_threshold = std::stof(val);
+            else if (key == "fusion_force_review_threshold")
+                out.fusion_force_review_threshold = std::stof(val);
+            else if (key == "fusion_item_quality_min_score")
+                out.fusion_item_quality_min_score = std::stof(val);
+            else if (key == "item_strong_min_score")
+                out.item_strong_min_score = std::stof(val);
+            else if (key == "item_weak_min_score")
+                out.item_weak_min_score = std::stof(val);
+            else if (key == "fusion_item_only_auto_confirm_threshold")
+                out.fusion_item_only_auto_confirm_threshold = std::stof(val);
+            else if (key == "baseline_stable_min_avg_conf")
+                out.baseline_stable_min_avg_conf = std::stof(val);
+            else if (key == "baseline_stable_min_max_conf")
+                out.baseline_stable_min_max_conf = std::stof(val);
+            else if (key == "baseline_inventory_safe_min_items")
+                out.baseline_inventory_safe_min_items = std::stoi(val);
+            else if (key == "baseline_inventory_safe_min_avg_conf")
+                out.baseline_inventory_safe_min_avg_conf = std::stof(val);
+            else if (key == "baseline_inventory_safe_min_max_conf")
+                out.baseline_inventory_safe_min_max_conf = std::stof(val);
             else if (key == "fusion_review_threshold") out.fusion_review_threshold = std::stof(val);
             else if (key == "item_snapshot_aggregate_frames")
                 out.item_snapshot_aggregate_frames = std::stoi(val);
+            else if (key == "interaction_evidence_enabled")
+                parseBool(val, out.interaction_evidence_enabled);
+            else if (key == "interaction_evidence_cache_ms")
+                out.interaction_evidence_cache_ms = std::stoi(val);
+            else if (key == "interaction_evidence_batch_infer_max")
+                out.interaction_evidence_batch_infer_max = std::stoi(val);
+            else if (key == "interaction_evidence_post_leave_ms")
+                out.interaction_evidence_post_leave_ms = std::stoi(val);
+            else if (key == "interaction_evidence_ring_capacity")
+                out.interaction_evidence_ring_capacity = std::stoi(val);
+            else if (key == "interaction_evidence_inside_dwell_frames")
+                out.interaction_evidence_inside_dwell_frames = std::stoi(val);
         } catch (const std::exception& e) {
             std::cerr << "[config] ignore invalid key=" << key << " val=" << val
                       << " err=" << e.what() << "\n";

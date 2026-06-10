@@ -32,6 +32,7 @@ struct ConfirmedEventSummary {
     int quantity = 0;
     float confidence = 0.f;
     int64_t timestamp_ms = 0;
+    int64_t wall_ts_ms = 0;
     int session_id = 0;
 };
 
@@ -86,6 +87,8 @@ private:
                                   std::vector<ItemCountDelta>& deltas);
     void applyNegativeObservation(InventoryItem& it, bool session_had_hand, int64_t timestamp_ms,
                                   std::vector<ItemCountDelta>& deltas);
+    void syncItemQuantity(const std::string& cls, int observed_qty, int64_t timestamp_ms,
+                          std::vector<ItemCountDelta>& deltas);
 
     const AppConfig& cfg_;
     std::string path_;

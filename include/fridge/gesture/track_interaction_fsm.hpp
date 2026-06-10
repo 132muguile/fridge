@@ -45,6 +45,8 @@ struct TrackInteractionUpdate {
     float traj_end_cy = 0.f;
     Rect2f fsm_hand_box;
     bool has_fsm_hand_box = false;
+    /** Door closed during HandApproach — no hand_leave, caller may log interference. */
+    bool door_close_abort = false;
 };
 
 const HandTrack* pickFsmTrack(const std::vector<HandTrack>& tracks, const HandTrack* stable,
@@ -59,6 +61,8 @@ public:
                                   const HandFsmMotionContext& motion = {});
 
     void reset();
+    /** Force end active hand session when door closes (before global reset). */
+    TrackInteractionUpdate forceFinalizeOnDoorClose(int frame_w, int frame_h);
     InteractionFsmState state() const { return state_; }
     int activeTrackId() const { return active_track_id_; }
     int insideDwellFrames() const { return inside_dwell_frames_; }
@@ -66,6 +70,8 @@ public:
 private:
     void beginSession(const HandTrack& track, int frame_w, int frame_h);
     void recordSample(const HandTrack& track, int frame_w, int frame_h);
+    void recordApproachSample(const HandTrack& track, int frame_w, int frame_h);
+    void updateTrajectorySample(const HandTrack& track, int frame_w, int frame_h);
     GestureResult finishSession();
 
     AppConfig cfg_;
