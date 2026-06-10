@@ -75,6 +75,7 @@ private:
         std::chrono::steady_clock::time_point enqueued_at{};
         std::shared_ptr<InferStageTimings> timings;
         std::shared_ptr<std::promise<bool>> async_promise;
+        std::atomic<bool> completed{false};
         std::mutex* done_mu = nullptr;
         std::condition_variable* done_cv = nullptr;
         bool* done = nullptr;
@@ -83,6 +84,7 @@ private:
     void workerLoop();
     std::shared_ptr<Job> dequeueJob();
     void completeJob(const std::shared_ptr<Job>& job, bool ok);
+    void cancelQueue(std::deque<std::shared_ptr<Job>>& queue);
     bool executeRknn(const std::shared_ptr<Job>& job);
 
     std::thread worker_;
@@ -92,5 +94,17 @@ private:
     std::deque<std::shared_ptr<Job>> item_queue_;
     bool running_ = false;
 };
+
+/** Returns false if the future is invalid, cancelled, or broken. */
+inline bool waitNpuFuture(std::future<bool>& fut) {
+    if (!fut.valid()) {
+        return false;
+    }
+    try {
+        return fut.get();
+    } catch (const std::future_error&) {
+        return false;
+    }
+}
 
 }  // namespace fridge

@@ -36,6 +36,9 @@ struct HttpMjpegWebStatus {
     int review_queue_count = 0;
     /** JSON array of pending review entries for the web panel. */
     std::string review_queue_json = "[]";
+    int session_id = 0;
+    bool scan_before_available = false;
+    bool scan_after_available = false;
     std::string detect_quality_preset = "balanced";
     int detect_max_width = 0;
     int item_detect_max_width = 0;
@@ -57,6 +60,9 @@ public:
     };
     std::string requestReviewAction(int entry_id, const std::string& action);
     std::optional<PendingReviewAction> consumePendingReviewAction();
+    void setFrontendRoot(std::string path);
+    void setSessionReplayDir(std::string path);
+    void setReviewQueuePath(std::string path);
     bool isRunning() const { return running_; }
 
 private:
@@ -65,10 +71,17 @@ private:
     void serveClient(int client_fd);
     static bool sendHttpResponse(int client, int code, const char* content_type,
                                  const std::string& body, bool keep_alive = false);
-    static std::string buildIndexHtml(int port);
+    bool tryServeStatic(int client, const std::string& path);
+    bool tryServeReplayImage(int client, int session_id, const std::string& frame);
+    bool tryServeReviewEntryImage(int client, int entry_id, const std::string& frame);
+    static bool sendHttpBinary(int client, int code, const char* content_type,
+                               const std::vector<uchar>& body);
+    std::string buildIndexHtml(int port) const;
     std::string statusJson() const;
     std::string eventsJson() const;
     std::string qualityApiJson() const;
+    std::string inventoryJson() const;
+    std::string reviewQueueDetailJson(int entry_id) const;
 
     std::string bind_host_ = "127.0.0.1";
     int port_ = 8080;
@@ -96,6 +109,10 @@ private:
 
     mutable std::mutex review_mutex_;
     std::optional<PendingReviewAction> pending_review_action_;
+
+    std::string frontend_root_;
+    std::string session_replay_dir_;
+    std::string review_queue_path_;
 };
 
 }  // namespace fridge

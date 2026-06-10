@@ -2,6 +2,7 @@
 
 #include "fridge/core/spsc_ring_buffer.hpp"
 #include "fridge/runtime/infer_pipeline_benchmark.hpp"
+#include "fridge/runtime/npu_executor.hpp"
 #include "fridge/runtime/postprocess_executor.hpp"
 #include "fridge/runtime/preprocess_executor.hpp"
 #include "fridge/vision/hand_detector.hpp"
@@ -139,7 +140,7 @@ void AsyncHandDetector::workerLoop() {
                         timings->postprocess_queue_wait_ms =
                             inferElapsedMs(timings->postprocess_submit, timings->postprocess_start);
 
-                        if (!npu_future->valid() || !npu_future->get()) {
+                        if (!waitNpuFuture(*npu_future)) {
                             return;
                         }
 

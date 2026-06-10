@@ -16,6 +16,7 @@
 #include "fridge/session/session_types.hpp"
 #include "fridge/vision/detect_frame_prep.hpp"
 #include "fridge/vision/item_detector.hpp"
+#include "fridge/vision/tile_selector.hpp"
 
 namespace fridge {
 
@@ -39,6 +40,7 @@ public:
     void submitDetectFrame(cv::Mat detect_bgr, const DetectFramePrep& prep);
     void submitSnapshot(cv::Mat full_bgr, const std::string& tag, int session_id);
     void clearPending();
+    void setTileSelectContext(ItemTileSelectContext ctx);
 
     bool consumeIfNew(std::vector<ItemDetection>& out, DetectFramePrep& prep, uint64_t& seq);
     bool consumeSnapshotIfNew(std::string& tag, int& session_id, std::vector<ItemDetection>& out,
@@ -87,6 +89,8 @@ private:
     std::atomic<uint64_t> decode_job_seq_{0};
     uint64_t published_stream_decode_seq_ = 0;
     uint64_t published_snapshot_decode_seq_ = 0;
+
+    ItemTileSelectContext tile_select_ctx_;
 };
 
 }  // namespace fridge

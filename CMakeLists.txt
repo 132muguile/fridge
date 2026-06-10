@@ -52,6 +52,7 @@ add_library(fridge_vision
     src/vision/item_detector.cpp
     src/vision/item_track_stabilizer.cpp
     src/vision/item_tile_infer.cpp
+    src/vision/tile_selector.cpp
 )
 target_include_directories(fridge_vision PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fridge_vision PUBLIC fridge_runtime pthread)
@@ -108,6 +109,7 @@ add_library(fridge_inventory
     src/inventory/item_scan_aggregate.cpp
     src/inventory/review_queue.cpp
     src/inventory/inventory_review.cpp
+    src/inventory/inventory_commit.cpp
     src/inventory/manual_review.cpp
 )
 target_include_directories(fridge_inventory PUBLIC ${CMAKE_SOURCE_DIR}/include)

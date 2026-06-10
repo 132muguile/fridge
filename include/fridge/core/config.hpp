@@ -233,6 +233,21 @@ struct AppConfig {
     int item_tile_rows = 1;
     int item_tile_cols = 1;
     float item_tile_overlap = 0.20f;
+    /** Coarse CPU tile selection before RKNN (high-recall cascade). */
+    bool item_tile_select_enabled = true;
+    int item_tile_select_top_k = 3;
+    float item_tile_select_min_score = 0.18f;
+    bool item_tile_force_touched = true;
+    /** Every N closed scans run full tile grid RKNN (0 = disable periodic fallback). */
+    int item_tile_full_fallback_every = 10;
+    /** Stricter NMS when merging multi-tile detections (0 = use min(item_nms, 0.35)). */
+    float item_tile_nms_threshold = 0.35f;
+    /** IOS match threshold for SAHI-style greedy-NMM across tiles (default 0.5). */
+    float item_tile_ios_threshold = 0.50f;
+    /** Expand ratio for cluster-merging fragmented tile detections on one object. */
+    float item_tile_cluster_expand = 0.45f;
+    /** IOS threshold for multi-frame scan-window clustering (0 = use item_tile_ios_threshold). */
+    float item_scan_match_ios_thresh = 0.45f;
     /** 关门后持续物品识别；false 时仅在关门 timed_scan 窗口内推理。 */
     bool item_continuous_scan_enabled = false;
     /** Open: 1s item scan then hands; closed: baseline window for inventory reconcile. */

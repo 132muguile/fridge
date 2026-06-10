@@ -60,6 +60,53 @@ void SessionReplayWriter::saveClosedFrame(int session_id, const cv::Mat& bgr) {
     }
 }
 
+std::string SessionReplayWriter::reviewEntryBeforePath(const std::string& base_dir, int session_id,
+                                                       int entry_id) {
+    std::ostringstream os;
+    os << base_dir << "/session_" << session_id << "/review_" << entry_id << "_before.ppm";
+    return os.str();
+}
+
+std::string SessionReplayWriter::reviewEntryAfterPath(const std::string& base_dir, int session_id,
+                                                      int entry_id) {
+    std::ostringstream os;
+    os << base_dir << "/session_" << session_id << "/review_" << entry_id << "_after.ppm";
+    return os.str();
+}
+
+bool SessionReplayWriter::sessionFrameExists(const std::string& base_dir, int session_id,
+                                             const char* frame_name) {
+    if (base_dir.empty() || session_id <= 0 || frame_name == nullptr) {
+        return false;
+    }
+    std::ostringstream os;
+    os << base_dir << "/session_" << session_id << "/" << frame_name << ".ppm";
+    struct stat st {};
+    return stat(os.str().c_str(), &st) == 0 && st.st_size > 0;
+}
+
+void SessionReplayWriter::saveReviewEntryFrames(int session_id, int entry_id,
+                                                const cv::Mat& before_bgr,
+                                                const cv::Mat& after_bgr) {
+    if (base_dir_.empty() || session_id <= 0 || entry_id < 0) {
+        return;
+    }
+    const std::string dir = sessionDir(session_id);
+    ensureDir(dir);
+    if (!before_bgr.empty()) {
+        const std::string path = dir + "/review_" + std::to_string(entry_id) + "_before.ppm";
+        if (saveDebugImage(path, before_bgr, false)) {
+            std::cout << "[session_replay] saved " << path << "\n";
+        }
+    }
+    if (!after_bgr.empty()) {
+        const std::string path = dir + "/review_" + std::to_string(entry_id) + "_after.ppm";
+        if (saveDebugImage(path, after_bgr, false)) {
+            std::cout << "[session_replay] saved " << path << "\n";
+        }
+    }
+}
+
 void SessionReplayWriter::saveEventJson(int session_id, const InteractionRecord& record,
                                         const std::string& event_json) {
     if (base_dir_.empty() || event_json.empty()) {

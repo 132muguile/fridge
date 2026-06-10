@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>冰箱库存 · 监控</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="app-header">
+    <h1>冰箱库存 · 监控</h1>
+    <nav class="nav">
+      <a href="/" class="active">监控</a>
+      <a href="/review">事件审核 <span id="navReviewBadge" class="badge hidden">0</span></a>
+    </nav>
+    <div><span class="dot" id="connDot"></span> 直播</div>
+  </header>
+
+  <div class="layout grid-2">
+    <section>
+      <div class="card">
+        <h2>实时画面</h2>
+        <div class="video-wrap">
+          <img id="stream" src="/stream" alt="live stream">
+        </div>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h2>最近事件</h2>
+        <div id="eventLog" class="list-compact loading">加载中…</div>
+      </div>
+    </section>
+
+    <aside>
+      <div class="card">
+        <h2>系统状态</h2>
+        <div class="status-grid">
+          <div class="stat"><label>门磁</label><span id="statDoor">—</span></div>
+          <div class="stat"><label>物品检测</label><span id="statItems">—</span></div>
+          <div class="stat warn"><label>待复核</label><span id="statPending">0</span></div>
+          <div class="stat"><label>阶段</label><span id="statPhase">—</span></div>
+        </div>
+        <p style="margin-top:10px;font-size:.82rem;color:var(--muted)">
+          有待复核事件时，请打开 <a href="/review">事件审核</a> 对比 before/after 并确认。
+        </p>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h2>当前库存</h2>
+        <div id="inventoryTable" class="loading">加载中…</div>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h2>扫描快照</h2>
+        <p class="scan-snap-hint">同一套开门→关门会话 · 会话 <span id="scanSessionId">—</span>
+          <span id="scanPairStatus"></span></p>
+        <div class="scan-snapshots">
+          <div class="scan-thumb">
+            <label>开门扫描</label>
+            <div id="scanBeforeWrap" class="scan-thumb-img">
+              <img id="scanBefore" alt="开门扫描" class="hidden">
+              <div id="scanBeforePh" class="scan-placeholder">等待开门快照</div>
+            </div>
+          </div>
+          <div class="scan-thumb">
+            <label>关门扫描</label>
+            <div id="scanAfterWrap" class="scan-thumb-img">
+              <img id="scanAfter" alt="关门扫描" class="hidden">
+              <div id="scanAfterPh" class="scan-placeholder">等待关门快照</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <footer>fridge dashboard · <a href="/review">事件审核</a></footer>
+  <script type="module" src="/js/dashboard.js"></script>
+</body>
+</html>

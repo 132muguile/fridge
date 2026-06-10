@@ -568,13 +568,18 @@ ClosedBaselineResult InventoryStore::applyClosedObservation(
                                 }),
                  items_.end());
 
-    last_closed_baseline_ = scan;
-    save();
+    updateVisualBaseline(scan);
 
     std::cout << "[inventory] closed_observation hand_session=" << (session_had_hand ? "yes" : "no")
               << " items=" << items_.size() << " deltas=" << out.observation_deltas.size()
               << "\n";
     return out;
+}
+
+void InventoryStore::updateVisualBaseline(const std::vector<ItemDetection>& scan) {
+    last_closed_baseline_ = scan;
+    save();
+    std::cout << "[inventory] visual_baseline updated n=" << scan.size() << "\n";
 }
 
 std::vector<InventoryItem> InventoryStore::list() const { return items_; }

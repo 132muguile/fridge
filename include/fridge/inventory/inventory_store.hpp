@@ -56,6 +56,9 @@ public:
     ClosedBaselineResult applyClosedObservation(const std::vector<ItemDetection>& scan,
                                                 int64_t timestamp_ms, bool session_had_hand);
 
+    /** Visual baseline only — never mutates confirmed inventory quantities. */
+    void updateVisualBaseline(const std::vector<ItemDetection>& scan);
+
     /** Lightweight: only confirm pending actions from scan, no inventory mutations. */
     void confirmPendingFromClosedScanOnly(const std::vector<ItemDetection>& scan);
 

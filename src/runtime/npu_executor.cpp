@@ -30,8 +30,8 @@ void NpuExecutor::stop() {
             return;
         }
         running_ = false;
-        hand_queue_.clear();
-        item_queue_.clear();
+        cancelQueue(hand_queue_);
+        cancelQueue(item_queue_);
     }
     queue_cv_.notify_all();
     if (worker_.joinable()) {
@@ -42,11 +42,21 @@ void NpuExecutor::stop() {
 
 void NpuExecutor::clearItemQueue() {
     std::lock_guard<std::mutex> lock(queue_mu_);
-    item_queue_.clear();
+    cancelQueue(item_queue_);
+}
+
+void NpuExecutor::cancelQueue(std::deque<std::shared_ptr<Job>>& queue) {
+    for (const auto& job : queue) {
+        completeJob(job, false);
+    }
+    queue.clear();
 }
 
 void NpuExecutor::completeJob(const std::shared_ptr<Job>& job, bool ok) {
     if (!job) {
+        return;
+    }
+    if (job->completed.exchange(true)) {
         return;
     }
     job->ok = ok;
@@ -153,7 +163,7 @@ std::future<bool> NpuExecutor::submitAsync(rknn_context ctx,
     {
         std::lock_guard<std::mutex> lock(queue_mu_);
         if (priority == Priority::Hand) {
-            item_queue_.clear();
+            cancelQueue(item_queue_);
             hand_queue_.push_back(job);
         } else {
             item_queue_.push_back(job);
@@ -197,7 +207,7 @@ bool NpuExecutor::run(rknn_context ctx,
     {
         std::lock_guard<std::mutex> lock(queue_mu_);
         if (priority == Priority::Hand) {
-            item_queue_.clear();
+            cancelQueue(item_queue_);
             hand_queue_.push_back(job);
         } else {
             item_queue_.push_back(job);

@@ -60,4 +60,36 @@ bool saveDebugImage(const std::string& path, const cv::Mat& image, bool input_is
     return true;
 }
 
+bool loadDebugImagePpm(const std::string& path, cv::Mat& bgr_out) {
+    bgr_out.release();
+    if (path.empty()) {
+        return false;
+    }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        return false;
+    }
+    std::string magic;
+    f >> magic;
+    if (magic != "P6") {
+        return false;
+    }
+    int width = 0;
+    int height = 0;
+    int maxval = 0;
+    f >> width >> height >> maxval;
+    f.get();
+    if (width <= 0 || height <= 0 || maxval != 255) {
+        return false;
+    }
+    cv::Mat rgb(height, width, CV_8UC3);
+    f.read(reinterpret_cast<char*>(rgb.data),
+           static_cast<std::streamsize>(width * height * 3));
+    if (!f) {
+        return false;
+    }
+    cv::cvtColor(rgb, bgr_out, cv::COLOR_RGB2BGR);
+    return !bgr_out.empty();
+}
+
 }  // namespace fridge

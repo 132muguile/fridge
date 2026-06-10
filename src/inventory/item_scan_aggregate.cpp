@@ -15,11 +15,12 @@ void ItemScanWindowBuffer::reset() {
 }
 
 bool ItemScanWindowBuffer::matchesCluster(const Cluster& cluster, const ItemDetection& det,
-                                        float iou_thresh) {
+                                        float iou_thresh, float ios_thresh) {
     if (sanitizeItemClass(cluster.class_name) != sanitizeItemClass(det.class_name)) {
         return false;
     }
-    return rectIou(cluster.box, det.box) >= iou_thresh;
+    return rectIou(cluster.box, det.box) >= iou_thresh ||
+           rectIos(cluster.box, det.box) >= ios_thresh;
 }
 
 void ItemScanWindowBuffer::absorb(Cluster& cluster, const ItemDetection& det) {
@@ -49,33 +50,36 @@ ItemDetection ItemScanWindowBuffer::toDetection(const Cluster& cluster) {
 void ItemScanWindowBuffer::pushFrame(const std::vector<ItemDetection>& items) {
     ++frame_count_;
     const float iou = cfg_.item_diff_iou_thresh;
+    const float ios = cfg_.item_scan_match_ios_thresh > 0.f ? cfg_.item_scan_match_ios_thresh
+                                                            : cfg_.item_tile_ios_threshold;
     for (const auto& det : items) {
         if (det.class_name.empty() || det.score < cfg_.item_draw_min_score) {
             continue;
         }
         int best = -1;
-        float best_iou = 0.f;
+        float best_ov = 0.f;
         for (size_t i = 0; i < clusters_.size(); ++i) {
-            if (!matchesCluster(clusters_[i], det, iou)) {
+            if (!matchesCluster(clusters_[i], det, iou, ios)) {
                 continue;
             }
-            const float ov = rectIou(clusters_[i].box, det.box);
-            if (ov > best_iou) {
-                best_iou = ov;
+            const float ov = std::max(rectIou(clusters_[i].box, det.box),
+                                      rectIos(clusters_[i].box, det.box));
+            if (ov > best_ov) {
+                best_ov = ov;
                 best = static_cast<int>(i);
             }
         }
         if (best >= 0) {
             absorb(clusters_[static_cast<size_t>(best)], det);
-        } else {
-            Cluster c;
-            c.class_name = sanitizeItemClass(det.class_name);
-            c.box = det.box;
-            c.hit_count = 1;
-            c.score_sum = det.score;
-            c.max_score = det.score;
-            clusters_.push_back(std::move(c));
+            continue;
         }
+        Cluster c;
+        c.class_name = sanitizeItemClass(det.class_name);
+        c.box = det.box;
+        c.hit_count = 1;
+        c.score_sum = det.score;
+        c.max_score = det.score;
+        clusters_.push_back(std::move(c));
     }
 }
 

@@ -1,4 +1,5 @@
 #include "fridge/vision/item_detector.hpp"
+#include "fridge/vision/tile_selector.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -272,7 +273,8 @@ std::vector<ItemDetection> ItemDetector::detectOnMat(const cv::Mat& bgr, bool co
     return decodeOutput(std::move(output), bgr.cols, bgr.rows, count_infer);
 }
 
-bool ItemDetector::beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& batch) {
+bool ItemDetector::beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& batch,
+                                   const ItemTileSelectContext* tile_ctx) {
     batch = {};
     if (!enabled_ || !ready_ || full_bgr.empty()) {
         return false;
@@ -283,7 +285,7 @@ bool ItemDetector::beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& bat
         return false;
     }
 
-    const auto tiles = buildItemRoiTiles(full_bgr, cfg_);
+    const auto tiles = resolveItemTilesForInfer(full_bgr, cfg_, tile_ctx);
     if (tiles.empty()) {
         return false;
     }
@@ -301,7 +303,6 @@ bool ItemDetector::beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& bat
             batch.stages.pop_back();
             continue;
         }
-        // output must live in batch.stages before runNpuAsync stores its address in the NPU queue.
         stage.npu_future = eng->runNpuAsync(prep, letterbox, stage.output);
     }
     return !batch.stages.empty();
@@ -320,7 +321,7 @@ std::vector<ItemDetection> ItemDetector::finishTiledDecode(TiledInferBatch& batc
     float batch_max = 0.f;
     int tiles_ok = 0;
     for (TiledInferStage& stage : batch.stages) {
-        if (!stage.npu_future.valid() || !stage.npu_future.get()) {
+        if (!waitNpuFuture(stage.npu_future)) {
             continue;
         }
         ++tiles_ok;
@@ -331,7 +332,11 @@ std::vector<ItemDetection> ItemDetector::finishTiledDecode(TiledInferBatch& batc
         merged.insert(merged.end(), part.begin(), part.end());
     }
 
-    merged = nmsItemDetections(std::move(merged), cfg_.item_nms_threshold);
+    if (batch.stages.size() > 1) {
+        merged = dedupeTileItemDetections(std::move(merged), cfg_);
+    } else {
+        merged = nmsItemDetections(std::move(merged), cfg_.item_nms_threshold);
+    }
     if (static_cast<int>(merged.size()) > cfg_.item_max_detections) {
         std::sort(merged.begin(), merged.end(),
                   [](const ItemDetection& a, const ItemDetection& b) { return a.score > b.score; });

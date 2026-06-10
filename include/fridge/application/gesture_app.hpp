@@ -111,6 +111,14 @@ private:
     void runInteractionPipeline(const cv::Mat& frame, const FrameMeta& meta);
     void runTimedItemScan(const cv::Mat& frame, const FrameMeta& meta, const SessionGate& sg);
     void submitItemDetectFrame(const cv::Mat& frame);
+    void syncTileSelectContext(const cv::Mat& frame);
+    void markHandTouchedTileCells(const Rect2f& hand_box, int frame_w, int frame_h);
+    void clearHandTouchedTileCells();
+    void captureSessionReplayBefore(int session_id);
+    void captureSessionReplayAfter(int session_id);
+    void snapshotReviewEntryImages(int session_id, int entry_id);
+    void flushPendingSessionReplayBefore();
+    void flushPendingSessionReplayAfter();
     void finalizeTimedScanWindows(const FrameMeta& meta);
     void tryConfirmSessionBeforeBaseline(const FrameMeta& meta);
     void clearBeforeConfirmPending();
@@ -168,6 +176,18 @@ private:
     InteractionEvidenceBuffer evidence_buffer_;
     std::vector<ItemDetection> last_item_detections_;
     cv::Mat last_bgr_frame_;
+    cv::Mat visual_baseline_bgr_;
+    cv::Mat session_replay_before_;
+    cv::Mat session_replay_after_;
+    int session_replay_pair_id_ = 0;
+    bool session_replay_pair_complete_ = false;
+    int last_complete_replay_session_id_ = 0;
+    std::vector<std::pair<int, int>> touched_tile_cells_;
+    int closed_scan_count_ = 0;
+    bool pending_replay_before_capture_ = false;
+    int pending_replay_before_session_ = 0;
+    bool pending_replay_after_capture_ = false;
+    int pending_replay_after_session_ = 0;
     bool shouldLogPost(int raw_high, int after_roi, int after_sanity) const;
 };
 

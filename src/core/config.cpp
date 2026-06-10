@@ -294,6 +294,21 @@ bool loadConfig(const std::string& path, AppConfig& out) {
             else if (key == "item_tile_rows") out.item_tile_rows = std::stoi(val);
             else if (key == "item_tile_cols") out.item_tile_cols = std::stoi(val);
             else if (key == "item_tile_overlap") out.item_tile_overlap = std::stof(val);
+            else if (key == "item_tile_select_enabled") parseBool(val, out.item_tile_select_enabled);
+            else if (key == "item_tile_select_top_k") out.item_tile_select_top_k = std::stoi(val);
+            else if (key == "item_tile_select_min_score")
+                out.item_tile_select_min_score = std::stof(val);
+            else if (key == "item_tile_force_touched") parseBool(val, out.item_tile_force_touched);
+            else if (key == "item_tile_full_fallback_every")
+                out.item_tile_full_fallback_every = std::stoi(val);
+            else if (key == "item_tile_nms_threshold")
+                out.item_tile_nms_threshold = std::stof(val);
+            else if (key == "item_tile_ios_threshold")
+                out.item_tile_ios_threshold = std::stof(val);
+            else if (key == "item_tile_cluster_expand")
+                out.item_tile_cluster_expand = std::stof(val);
+            else if (key == "item_scan_match_ios_thresh")
+                out.item_scan_match_ios_thresh = std::stof(val);
             else if (key == "item_continuous_scan_enabled") parseBool(val, out.item_continuous_scan_enabled);
             else if (key == "item_timed_scan_enabled") parseBool(val, out.item_timed_scan_enabled);
             else if (key == "item_closed_scan_duration_ms") out.item_closed_scan_duration_ms = std::stoi(val);
@@ -515,6 +530,9 @@ void logLoadedConfig(const std::string& path, const AppConfig& cfg) {
     logRoiRange("inventory", cfg.inventory_roi_x_min, cfg.inventory_roi_x_max,
                 cfg.inventory_roi_y_min, cfg.inventory_roi_y_max);
     std::cout << "  items: tile=" << (cfg.item_tile_enabled ? "on" : "off")
+              << " tile_grid=" << cfg.item_tile_cols << "x" << cfg.item_tile_rows
+              << " select=" << (cfg.item_tile_select_enabled ? "on" : "off")
+              << " top_k=" << cfg.item_tile_select_top_k
               << " draw_boxes=" << (cfg.draw_item_boxes ? "on" : "off")
               << " draw_min=" << cfg.item_draw_min_score << "\n";
     std::cout << "  fsm: rknn_confirm=" << (cfg.fsm_require_rknn_confirm ? "on" : "off")

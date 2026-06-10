@@ -1,6 +1,7 @@
 #include "fridge/vision/async_item_detector.hpp"
 
 #include "fridge/runtime/infer_pipeline_benchmark.hpp"
+#include "fridge/runtime/npu_executor.hpp"
 #include "fridge/runtime/postprocess_executor.hpp"
 #include "fridge/runtime/preprocess_executor.hpp"
 #include "fridge/core/thread_utils.hpp"
@@ -79,6 +80,11 @@ void AsyncItemDetector::clearPending() {
     frame_ring_.clear();
 }
 
+void AsyncItemDetector::setTileSelectContext(ItemTileSelectContext ctx) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tile_select_ctx_ = std::move(ctx);
+}
+
 bool AsyncItemDetector::consumeIfNew(std::vector<ItemDetection>& out, DetectFramePrep& prep,
                                      uint64_t& seq) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -143,17 +149,23 @@ void AsyncItemDetector::runTiledJob(cv::Mat frame, bool is_snapshot, const std::
 
     ItemDetector* det = detector_.get();
     const uint64_t job_seq = ++decode_job_seq_;
+    ItemTileSelectContext tile_ctx;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        tile_ctx = tile_select_ctx_;
+    }
 
     PreprocessExecutor::instance().submit(
         is_snapshot ? PreprocessExecutor::Priority::Hand : PreprocessExecutor::Priority::Item,
         [this, det, frame = std::move(frame), prep, is_snapshot, snapshot_tag, snapshot_session_id,
-         job_seq]() mutable {
+         job_seq, tile_ctx]() mutable {
             if (!PostprocessExecutor::instance().isRunning()) {
                 return;
             }
 
             auto batch = std::make_shared<TiledInferBatch>();
-            if (!det->beginTiledInfer(frame, *batch)) {
+            const ItemTileSelectContext* ctx_ptr = cfg_.item_tile_select_enabled ? &tile_ctx : nullptr;
+            if (!det->beginTiledInfer(frame, *batch, ctx_ptr)) {
                 return;
             }
 
@@ -241,7 +253,7 @@ void AsyncItemDetector::runSingleFrameJob(cv::Mat frame, bool is_snapshot,
                     timings->postprocess_queue_wait_ms =
                         inferElapsedMs(timings->postprocess_submit, timings->postprocess_start);
 
-                    if (!npu_future->valid() || !npu_future->get()) {
+                    if (!waitNpuFuture(*npu_future)) {
                         return;
                     }
 

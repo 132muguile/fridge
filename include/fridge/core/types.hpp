@@ -35,17 +35,28 @@ inline bool rectCenterInside(const Rect2f& inner, const Rect2f& outer) {
            inner.centerY() >= outer.y1 && inner.centerY() <= outer.y2;
 }
 
-/** Intersection-over-union for axis-aligned rectangles. */
-inline float rectIou(const Rect2f& a, const Rect2f& b) {
+inline float rectIntersectionArea(const Rect2f& a, const Rect2f& b) {
     const float x1 = std::max(a.x1, b.x1);
     const float y1 = std::max(a.y1, b.y1);
     const float x2 = std::min(a.x2, b.x2);
     const float y2 = std::min(a.y2, b.y2);
-    const float inter = std::max(0.f, x2 - x1) * std::max(0.f, y2 - y1);
-    const float area_a = std::max(0.f, a.x2 - a.x1) * std::max(0.f, a.y2 - a.y1);
-    const float area_b = std::max(0.f, b.x2 - b.x1) * std::max(0.f, b.y2 - b.y1);
+    return std::max(0.f, x2 - x1) * std::max(0.f, y2 - y1);
+}
+
+/** Intersection-over-union for axis-aligned rectangles. */
+inline float rectIou(const Rect2f& a, const Rect2f& b) {
+    const float inter = rectIntersectionArea(a, b);
+    const float area_a = std::max(0.f, a.area());
+    const float area_b = std::max(0.f, b.area());
     const float uni = area_a + area_b - inter;
     return uni > 0.f ? inter / uni : 0.f;
+}
+
+/** Intersection-over-smaller (SAHI IOS); better for asymmetric tile overlaps. */
+inline float rectIos(const Rect2f& a, const Rect2f& b) {
+    const float inter = rectIntersectionArea(a, b);
+    const float smaller = std::min(std::max(0.f, a.area()), std::max(0.f, b.area()));
+    return smaller > 0.f ? inter / smaller : 0.f;
 }
 
 struct HandDetection {

@@ -15,6 +15,7 @@
 #include "fridge/runtime/infer_pipeline_benchmark.hpp"
 #include "fridge/runtime/rknn_preprocess.hpp"
 #include "fridge/vision/item_tiled_infer.hpp"
+#include "fridge/vision/tile_selector.hpp"
 #include "fridge/vision/yolo_v8_decoder.hpp"
 
 namespace fridge {
@@ -33,8 +34,9 @@ public:
                                             bool count_infer);
     /** ROI 2×2 tiled infer; outputs full-frame coordinates. */
     std::vector<ItemDetection> detectTiled(const cv::Mat& full_bgr);
-    /** Preprocess all tiles + enqueue NPU (non-blocking decode). */
-    bool beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& batch);
+    /** Preprocess selected tiles + enqueue NPU (non-blocking decode). */
+    bool beginTiledInfer(const cv::Mat& full_bgr, TiledInferBatch& batch,
+                         const ItemTileSelectContext* tile_ctx = nullptr);
     /** Wait NPU, decode tiles, merge NMS. */
     std::vector<ItemDetection> finishTiledDecode(TiledInferBatch& batch, bool count_infer);
 

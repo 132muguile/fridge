@@ -1,7 +1,9 @@
 {
   "items": [
-    {"class":"drinks","category":"drinks","name":"drinks","quantity":4,"confidence":0.9,"missing_streak":0,"last_seen_closed_scan":60302005,"updated_at":60302005,"source":"vision_confirmed"},
-    {"class":"packaged_food","category":"packaged_food","name":"packaged_food","quantity":1,"confidence":0.79,"missing_streak":0,"last_seen_closed_scan":60302005,"updated_at":60302005,"source":"vision_confirmed"}
+    {"class":"drinks","category":"drinks","name":"drinks","quantity":1,"confidence":0.94,"missing_streak":0,"last_seen_closed_scan":83845428,"updated_at":83845428,"source":"vision_confirmed"},
+    {"class":"packaged_food","category":"packaged_food","name":"packaged_food","quantity":0,"confidence":0.75,"missing_streak":0,"last_seen_closed_scan":0,"updated_at":0,"source":"vision_confirmed"},
+    {"class":"meat","category":"meat","name":"meat","quantity":0,"confidence":0.75,"missing_streak":0,"last_seen_closed_scan":0,"updated_at":0,"source":"vision_confirmed"},
+    {"class":"fruit","category":"fruit","name":"fruit","quantity":1,"confidence":1,"missing_streak":0,"last_seen_closed_scan":83845428,"updated_at":83731230,"source":"vision_confirmed"}
   ],
   "pending_review_count":0,
   "pending_action_count":0

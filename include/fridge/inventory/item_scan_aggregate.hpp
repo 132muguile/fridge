@@ -33,7 +33,7 @@ private:
     int frame_count_ = 0;
 
     static bool matchesCluster(const Cluster& cluster, const ItemDetection& det,
-                               float iou_thresh);
+                               float iou_thresh, float ios_thresh);
     static void absorb(Cluster& cluster, const ItemDetection& det);
     static ItemDetection toDetection(const Cluster& cluster);
 };

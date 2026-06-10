@@ -29,16 +29,6 @@ Rect2f roiRectPixels(int frame_w, int frame_h, float roi_x_min, float roi_x_max,
             x2n * static_cast<float>(frame_w), y2n * static_cast<float>(frame_h)};
 }
 
-float rectIntersectionArea(const Rect2f& a, const Rect2f& b) {
-    const float x1 = std::max(a.x1, b.x1);
-    const float y1 = std::max(a.y1, b.y1);
-    const float x2 = std::min(a.x2, b.x2);
-    const float y2 = std::min(a.y2, b.y2);
-    const float w = std::max(0.f, x2 - x1);
-    const float h = std::max(0.f, y2 - y1);
-    return w * h;
-}
-
 float boxOverlapFractionInRoi(const Rect2f& box, int frame_w, int frame_h, float roi_x_min,
                               float roi_x_max, float roi_y_min, float roi_y_max,
                               float margin_norm) {
