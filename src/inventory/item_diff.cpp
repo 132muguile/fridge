@@ -31,6 +31,19 @@ void appendDelta(std::vector<ItemCountDelta>& out, const std::string& cls, int d
     out.push_back({key, delta});
 }
 
+int medianCount(const std::vector<int>& values) {
+    if (values.empty()) {
+        return 0;
+    }
+    std::vector<int> sorted = values;
+    std::sort(sorted.begin(), sorted.end());
+    const size_t n = sorted.size();
+    if (n % 2 == 1) {
+        return sorted[n / 2];
+    }
+    return (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+}
+
 }  // namespace
 
 std::map<std::string, int> countItemsByClass(const std::vector<ItemDetection>& items) {
@@ -112,21 +125,30 @@ std::vector<ItemDetection> aggregateItemSnapshots(
         return frames.front();
     }
 
-    std::map<std::string, int> max_count;
     std::map<std::string, std::vector<const ItemDetection*>> pool;
+    std::map<std::string, std::vector<int>> per_class_series;
     for (const auto& frame : frames) {
-        const auto counts = countByClass(frame);
-        for (const auto& [cls, cnt] : counts) {
-            max_count[cls] = std::max(max_count[cls], cnt);
-        }
         for (const auto& det : frame) {
             const std::string cls = sanitizeItemClass(det.class_name);
             pool[cls].push_back(&det);
+            if (!per_class_series.count(cls)) {
+                per_class_series[cls] = std::vector<int>(frames.size(), 0);
+            }
+        }
+    }
+    for (size_t fi = 0; fi < frames.size(); ++fi) {
+        const auto counts = countByClass(frames[fi]);
+        for (auto& [cls, series] : per_class_series) {
+            series[fi] = counts.count(cls) ? counts.at(cls) : 0;
         }
     }
 
     std::vector<ItemDetection> out;
-    for (const auto& [cls, target] : max_count) {
+    for (const auto& [cls, series] : per_class_series) {
+        const int target = medianCount(series);
+        if (target <= 0) {
+            continue;
+        }
         auto& refs = pool[cls];
         std::sort(refs.begin(), refs.end(), [](const ItemDetection* a, const ItemDetection* b) {
             return a->score > b->score;

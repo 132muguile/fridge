@@ -16,17 +16,34 @@ void ItemScanWindowBuffer::reset() {
 
 bool ItemScanWindowBuffer::matchesCluster(const Cluster& cluster, const ItemDetection& det,
                                         float iou_thresh, float ios_thresh) {
-    if (sanitizeItemClass(cluster.class_name) != sanitizeItemClass(det.class_name)) {
-        return false;
-    }
     return rectIou(cluster.box, det.box) >= iou_thresh ||
            rectIos(cluster.box, det.box) >= ios_thresh;
+}
+
+std::string ItemScanWindowBuffer::pickWinningClass(const Cluster& cluster) {
+    std::string winner;
+    float best_weight = -1.f;
+    int best_hits = -1;
+    for (const auto& [cls, weight] : cluster.class_weight_sum) {
+        const int hits = cluster.class_hit_count.count(cls) ? cluster.class_hit_count.at(cls) : 0;
+        if (weight > best_weight || (weight == best_weight && hits > best_hits) ||
+            (weight == best_weight && hits == best_hits && cls < winner)) {
+            best_weight = weight;
+            best_hits = hits;
+            winner = cls;
+        }
+    }
+    return winner.empty() ? sanitizeItemClass(cluster.class_name) : winner;
 }
 
 void ItemScanWindowBuffer::absorb(Cluster& cluster, const ItemDetection& det) {
     cluster.hit_count += 1;
     cluster.score_sum += det.score;
     cluster.max_score = std::max(cluster.max_score, det.score);
+    const std::string cls = sanitizeItemClass(det.class_name);
+    cluster.class_weight_sum[cls] += det.score;
+    cluster.class_hit_count[cls] += 1;
+    cluster.class_name = pickWinningClass(cluster);
     if (cluster.hit_count <= 1) {
         cluster.box = det.box;
         return;
@@ -74,11 +91,14 @@ void ItemScanWindowBuffer::pushFrame(const std::vector<ItemDetection>& items) {
             continue;
         }
         Cluster c;
-        c.class_name = sanitizeItemClass(det.class_name);
         c.box = det.box;
         c.hit_count = 1;
         c.score_sum = det.score;
         c.max_score = det.score;
+        const std::string cls = sanitizeItemClass(det.class_name);
+        c.class_weight_sum[cls] = det.score;
+        c.class_hit_count[cls] = 1;
+        c.class_name = pickWinningClass(c);
         clusters_.push_back(std::move(c));
     }
 }
